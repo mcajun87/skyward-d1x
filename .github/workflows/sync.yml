@@ -1,126 +1,164 @@
-name: skyward_d1x
+name: skyward-d1x
+
+on:
+  schedule:
+    - cron: '5 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
-on:
-  schedule:
-    - cron: '0 0 * * *' # 每天北京时间早上 8:00 自动运行一次
-  workflow_dispatch: # 支持手动点击 Run workflow 随时运行
-
 concurrency:
-  group: skyward-d1x-upstream-sync
+  group: sync-skyward-d1x
   cancel-in-progress: false
 
 jobs:
   sync_latest_from_upstream:
+    name: sync_latest_from_upstream
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # 只在这个仓库运行；别人 fork 出去后，手动运行也不会反向改这里。
-    if: ${{ github.repository == 'mcajun87/skyward-d1x' }}
+    timeout-minutes: 60
+    if: ${{ github.repository_owner == 'mcajun87' }}
+
+    env:
+      UPSTREAM_URL: "https://github.com/kirklin/skyward"
+      TARGET_BRANCHES: "main main"
+      UPSTREAM_BRANCHES: "main main"
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
-      - name: Checkout target repo
-        uses: actions/checkout@v4
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          fetch-depth: 0
-          persist-credentials: true
-
-      - name: Sync upstream without overwriting d1x changes
-        shell: bash
+      - name: Poll upstream and sync when it moves
         run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          set -uo pipefail
 
-          # The workflow must never start from a dirty tree. If this fails,
-          # something was committed into the checkout by an earlier step.
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "::error::the checkout is dirty; refusing to merge upstream"
-            exit 1
+          FORK="https://github.com/${GITHUB_REPOSITORY}.git"
+          UPSTREAM="${UPSTREAM_URL}"
+          WORK="${RUNNER_TEMP}/repo"
+          DONEFILE="${WORK}.done"
+          DEADLINE=$(( $(date +%s) + 3300 ))
+          read -r -a TARGETS <<< "${TARGET_BRANCHES}"
+          read -r -a UPS <<< "${UPSTREAM_BRANCHES}"
+
+          if [ -n "${GH_TOKEN:-}" ]; then
+            echo "::add-mask::${GH_TOKEN}"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
           fi
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # 1. Add the original author's repository. set-url is used so a
-          #    cached remote from an earlier run cannot point elsewhere.
-          git remote add upstream https://github.com/kirklin/skyward.git 2>/dev/null || true
-          git remote set-url upstream https://github.com/kirklin/skyward.git
+          api_compare() {
+            if [ -z "${GH_TOKEN:-}" ]; then
+              return 0
+            fi
+            curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/compare/$1...$2" 2>/dev/null | jq -r '.status // empty' 2>/dev/null
+          }
 
-          # 2. Fetch the original author's latest main. Full history is
-          #    needed for a three-way merge; a shallow fetch would lose the
-          #    common ancestor and turn every sync into a conflict.
-          git fetch --no-tags upstream main
+          ensure_repo() {
+            if [ ! -d "${WORK}/.git" ]; then
+              echo "First clone, please wait"
+              git clone --quiet "${FORK}" "${WORK}" || return 1
+              git -C "${WORK}" remote add upstream "${UPSTREAM}" || return 1
+              echo "Clone finished"
+            fi
+          }
 
-          before=$(git rev-parse HEAD)
-          upstream=$(git rev-parse upstream/main)
-          echo "local main before sync: $before"
-          echo "upstream main:        $upstream"
+          diff_branches() {
+            local out="" i t u a b st done_sha
+            for i in "${!TARGETS[@]}"; do
+              t="${TARGETS[$i]}"
+              u="${UPS[$i]}"
+              a=$(git ls-remote "${UPSTREAM}" "refs/heads/${u}" 2>/dev/null | cut -f1)
+              b=$(git ls-remote "${FORK}" "refs/heads/${t}" 2>/dev/null | cut -f1)
+              echo "${t} <- ${u} | upstream=${a:-NULL} fork=${b:-NULL}" >&2
+              if [ -z "${a}" ]; then
+                echo "::error::upstream branch ${u} not found" >&2
+                return 2
+              fi
+              if [ -n "${b}" ] && [ "${a}" = "${b}" ]; then
+                continue
+              fi
+              if [ -n "${b}" ]; then
+                st=$(api_compare "${a}" "${b}")
+                if [ "${st}" = "ahead" ] || [ "${st}" = "identical" ]; then
+                  echo "${t} <- ${u} | fork already contains upstream" >&2
+                  echo "${t}=${a}" >> "${DONEFILE}"
+                  continue
+                fi
+                if [ -n "${st}" ]; then
+                  echo "${t} <- ${u} | compare status=${st}" >&2
+                fi
+              fi
+              done_sha=$(grep -F "${t}=" "${DONEFILE}" 2>/dev/null | cut -d= -f2)
+              if [ -n "${done_sha}" ] && [ "${done_sha}" = "${a}" ]; then
+                continue
+              fi
+              out="${out} ${i}"
+            done
+            echo "${out}"
+            return 0
+          }
 
-          if git merge-base --is-ancestor "$upstream" HEAD; then
-            echo "upstream/main is already contained in main; nothing to do"
-            exit 0
-          fi
+          do_sync() {
+            local idxs="$1" i t u before after
+            ensure_repo || { echo "::error::clone failed" >&2; return 1; }
+            git -C "${WORK}" fetch --quiet origin "+refs/heads/*:refs/remotes/origin/*" || { echo "::error::fetch origin failed" >&2; return 1; }
+            for i in ${idxs}; do
+              t="${TARGETS[$i]}"
+              u="${UPS[$i]}"
+              echo "::group::sync ${t} <- ${u}"
+              if ! git -C "${WORK}" fetch --quiet upstream "+refs/heads/${u}:refs/remotes/upstream/${u}" --no-tags; then
+                echo "::error::fetch upstream/${u} failed"
+                echo "::endgroup::"
+                return 1
+              fi
+              if git -C "${WORK}" rev-parse --verify --quiet "refs/remotes/origin/${t}" >/dev/null; then
+                if ! git -C "${WORK}" checkout --force -B "${t}" "refs/remotes/origin/${t}"; then
+                  echo "::error::checkout ${t} failed"
+                  echo "::endgroup::"
+                  return 1
+                fi
+              else
+                echo "fork branch ${t} not found, create it from upstream"
+                if ! git -C "${WORK}" checkout --force -B "${t}" "refs/remotes/upstream/${u}"; then
+                  echo "::error::create ${t} failed"
+                  echo "::endgroup::"
+                  return 1
+                fi
+              fi
+              before=$(git -C "${WORK}" rev-parse HEAD)
+              if ! git -C "${WORK}" merge --no-edit "refs/remotes/upstream/${u}"; then
+                echo "::error::merge conflict, nothing pushed. Conflicted files:"
+                git -C "${WORK}" status --short | grep -E '^(UU|AA|DU|UD|AU|UA)' || true
+                git -C "${WORK}" merge --abort >/dev/null 2>&1 || true
+                echo "::endgroup::"
+                return 1
+              fi
+              after=$(git -C "${WORK}" rev-parse HEAD)
+              if [ "${before}" = "${after}" ]; then
+                echo "${t} already contains upstream/${u}, nothing to push"
+              else
+                if ! git -C "${WORK}" push --quiet origin "HEAD:refs/heads/${t}"; then
+                  echo "::error::push ${t} failed"
+                  echo "::endgroup::"
+                  return 1
+                fi
+                echo "Pushed ${t} -> $(git -C "${WORK}" rev-parse --short HEAD)"
+              fi
+              echo "${t}=$(git -C "${WORK}" rev-parse "refs/remotes/upstream/${u}")" >> "${DONEFILE}"
+              echo "::endgroup::"
+            done
+          }
 
-          # 3. If the repository ever loses its shared history with upstream
-          #    (for example after a snapshot import), connect the histories
-          #    once without touching the current tree. This does not copy
-          #    upstream files over the d1x tree.
-          if ! git merge-base HEAD "$upstream" >/dev/null 2>&1; then
-            echo "no common ancestor; connecting upstream history without changing the tree"
-            git merge --allow-unrelated-histories -s ours "$upstream" \
-              -m "Connect upstream history, keep the d1x tree"
-            exit 0
-          fi
+          while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
+            idxs=$(diff_branches) || exit 1
+            if [ -z "${idxs}" ]; then
+              echo "No update"
+            else
+              echo "Upstream moved, start syncing"
+              do_sync "${idxs}" || exit 1
+              continue
+            fi
+            sleep 300
+          done
 
-          # 4. A normal three-way merge. Git keeps every local modification
-          #    that upstream did not touch. If both sides changed the same
-          #    lines, the merge stops with a conflict and NOTHING is pushed:
-          #    no side is silently chosen.
-          if ! git merge --no-ff --no-edit "$upstream" \
-            -m "Merge upstream/main into main (keep d1x changes)"; then
-            conflicts=$(git diff --name-only --diff-filter=U || true)
-            git merge --abort || true
-            {
-              echo "## Skyward upstream sync needs a manual merge"
-              echo ""
-              echo "Upstream changed files that conflict with the d1x tree. **Nothing was pushed.**"
-              echo ""
-              echo "Resolve locally with:"
-              echo '```'
-              echo "git fetch upstream main"
-              echo "git merge upstream/main"
-              echo "# fix conflicts, then:"
-              echo "git push origin main"
-              echo '```'
-              echo ""
-              echo "Conflicted files:"
-              echo "$conflicts"
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::upstream merge conflicted; local main was not changed or pushed"
-            exit 1
-          fi
-
-          echo "merged $upstream into main"
-          git --no-pager log -1 --stat
-
-      - name: Keep only supported devices
-        shell: bash
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # Upstream adapts a new Xiaomi phone regularly. This fork carries
-          # d1x, chiron and raphael only; remove every other devices/*.toml
-          # that the merge just brought back, so the build matrix cannot
-          # grow silently.
-          bash scripts/prune-devices.sh
-          if [ -n "$(git status --porcelain)" ]; then
-            git add -A
-            git commit -m "devices: keep only d1x, chiron and raphael"
-          fi
-
-          # 5. Never force-push. A non-fast-forward here means the remote
-          #    moved while this job ran; fail and let a human look.
-          git push origin HEAD:main
-          git --no-pager log -1 --stat
+          echo "55 min budget reached, exit normally, next hourly run continues"
