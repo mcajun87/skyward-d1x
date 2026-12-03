@@ -21,8 +21,8 @@ jobs:
 
     env:
       UPSTREAM_URL: "https://github.com/kirklin/skyward"
-      TARGET_BRANCHES: "main main"
-      UPSTREAM_BRANCHES: "main main"
+      TARGET_BRANCHES: "main"
+      UPSTREAM_BRANCHES: "main"
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
@@ -99,12 +99,13 @@ jobs:
           }
 
           do_sync() {
-            local idxs="$1" i t u before after
-            ensure_repo || { echo "::error::clone failed" >&2; return 1; }
-            git -C "${WORK}" fetch --quiet origin "+refs/heads/*:refs/remotes/origin/*" || { echo "::error::fetch origin failed" >&2; return 1; }
+            local idxs="$1" i t u before after created
+            ensure_repo || { echo "::error::clone failed"; return 1; }
+            git -C "${WORK}" fetch --quiet origin "+refs/heads/*:refs/remotes/origin/*" || { echo "::error::fetch origin failed"; return 1; }
             for i in ${idxs}; do
               t="${TARGETS[$i]}"
               u="${UPS[$i]}"
+              created=0
               echo "::group::sync ${t} <- ${u}"
               if ! git -C "${WORK}" fetch --quiet upstream "+refs/heads/${u}:refs/remotes/upstream/${u}" --no-tags; then
                 echo "::error::fetch upstream/${u} failed"
@@ -119,6 +120,7 @@ jobs:
                 fi
               else
                 echo "fork branch ${t} not found, create it from upstream"
+                created=1
                 if ! git -C "${WORK}" checkout --force -B "${t}" "refs/remotes/upstream/${u}"; then
                   echo "::error::create ${t} failed"
                   echo "::endgroup::"
@@ -133,8 +135,19 @@ jobs:
                 echo "::endgroup::"
                 return 1
               fi
+              if [ -f "${WORK}/scripts/prune-devices.sh" ]; then
+                if ! ( cd "${WORK}" && bash scripts/prune-devices.sh ); then
+                  echo "::error::prune-devices.sh failed"
+                  echo "::endgroup::"
+                  return 1
+                fi
+                if [ -n "$(git -C "${WORK}" status --porcelain)" ]; then
+                  git -C "${WORK}" add -A
+                  git -C "${WORK}" commit -qm "devices: keep only the supported ones"
+                fi
+              fi
               after=$(git -C "${WORK}" rev-parse HEAD)
-              if [ "${before}" = "${after}" ]; then
+              if [ "${before}" = "${after}" ] && [ "${created}" = "0" ]; then
                 echo "${t} already contains upstream/${u}, nothing to push"
               else
                 if ! git -C "${WORK}" push --quiet origin "HEAD:refs/heads/${t}"; then
