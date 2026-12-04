@@ -100,8 +100,13 @@ jobs:
         run: |
           if [ -n "$DEVICE" ]; then
             test -f "devices/$DEVICE.toml"
-            echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
-            echo "count=1" >> "$GITHUB_OUTPUT"
+            if python3 -c 'import sys, tomllib; sys.exit(0 if tomllib.load(open(sys.argv[1], "rb")).get("stock") else 1)' "devices/$DEVICE.toml"; then
+              echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
+              echo "count=1" >> "$GITHUB_OUTPUT"
+            else
+              echo "devices=[]" >> "$GITHUB_OUTPUT"
+              echo "count=0" >> "$GITHUB_OUTPUT"
+            fi
           else
             # Only phones with a stock update package can be built here:
             # a stock recovery is the base the image is made on. A phone

@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use skyward_block::area::Area;
-use skyward_bootimg::{BootImage, Header, Ramdisk, lz4_legacy};
+use skyward_bootimg::{BootImage, Ramdisk, lz4_legacy};
 
 /// Where the program finds what to start, in the ramdisk.
 pub const START: &str = "skyward/system.toml";
@@ -137,6 +137,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::state::tests::area;
     use abootimg_oxide::{HeaderV3, OsVersionPatch};
+    use skyward_bootimg::{Compression, Header};
 
     /// A version 4 init_boot image with `ramdisk` and no kernel, filling a
     /// partition of a MiB.
@@ -227,6 +228,7 @@ pub(crate) mod tests {
         let its_own = lz4_legacy(
             &Ramdisk {
                 entries: Vec::new(),
+                compression: Compression::Lz4,
             }
             .archive()
             .unwrap(),
