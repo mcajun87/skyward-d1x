@@ -2,176 +2,54 @@ name: skyward-d1x
 
 on:
   schedule:
-    - cron: '5 * * * *'
+    - cron: '0 0 * * *'
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: sync-skyward-d1x
+  group: sync-skyward-d1x-main
   cancel-in-progress: false
 
 jobs:
-  sync_latest_from_upstream:
-    name: sync_latest_from_upstream
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    if: ${{ github.repository_owner == 'mcajun87' }}
-
-    env:
-      UPSTREAM_URL: "https://github.com/kirklin/skyward"
-      TARGET_BRANCHES: "main"
-      UPSTREAM_BRANCHES: "main"
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
+  sync:
+    name: Merge the upstream branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Poll upstream and sync when it moves
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Merge upstream/main and push
+        env:
+          UPSTREAM: https://github.com/kirklin/skyward.git
+          BRANCH: main
         run: |
           set -uo pipefail
-
-          FORK="https://github.com/${GITHUB_REPOSITORY}.git"
-          UPSTREAM="${UPSTREAM_URL}"
-          WORK="${RUNNER_TEMP}/repo"
-          DONEFILE="${WORK}.done"
-          DEADLINE=$(( $(date +%s) + 3300 ))
-          read -r -a TARGETS <<< "${TARGET_BRANCHES}"
-          read -r -a UPS <<< "${UPSTREAM_BRANCHES}"
-
-          if [ -n "${GH_TOKEN:-}" ]; then
-            echo "::add-mask::${GH_TOKEN}"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+          if ! git fetch --quiet upstream "+refs/heads/$BRANCH:refs/remotes/upstream/$BRANCH"; then
+            echo "::error::fetch upstream/$BRANCH failed"
+            exit 1
           fi
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          api_compare() {
-            if [ -z "${GH_TOKEN:-}" ]; then
-              return 0
-            fi
-            curl -sS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/repos/${GITHUB_REPOSITORY}/compare/$1...$2" 2>/dev/null | jq -r '.status // empty' 2>/dev/null
-          }
-
-          ensure_repo() {
-            if [ ! -d "${WORK}/.git" ]; then
-              echo "First clone, please wait"
-              git clone --quiet "${FORK}" "${WORK}" || return 1
-              git -C "${WORK}" remote add upstream "${UPSTREAM}" || return 1
-              echo "Clone finished"
-            fi
-          }
-
-          diff_branches() {
-            local out="" i t u a b st done_sha
-            for i in "${!TARGETS[@]}"; do
-              t="${TARGETS[$i]}"
-              u="${UPS[$i]}"
-              a=$(git ls-remote "${UPSTREAM}" "refs/heads/${u}" 2>/dev/null | cut -f1)
-              b=$(git ls-remote "${FORK}" "refs/heads/${t}" 2>/dev/null | cut -f1)
-              echo "${t} <- ${u} | upstream=${a:-NULL} fork=${b:-NULL}" >&2
-              if [ -z "${a}" ]; then
-                echo "::error::upstream branch ${u} not found" >&2
-                return 2
-              fi
-              if [ -n "${b}" ] && [ "${a}" = "${b}" ]; then
-                continue
-              fi
-              if [ -n "${b}" ]; then
-                st=$(api_compare "${a}" "${b}")
-                if [ "${st}" = "ahead" ] || [ "${st}" = "identical" ]; then
-                  echo "${t} <- ${u} | fork already contains upstream" >&2
-                  echo "${t}=${a}" >> "${DONEFILE}"
-                  continue
-                fi
-                if [ -n "${st}" ]; then
-                  echo "${t} <- ${u} | compare status=${st}" >&2
-                fi
-              fi
-              done_sha=$(grep -F "${t}=" "${DONEFILE}" 2>/dev/null | cut -d= -f2)
-              if [ -n "${done_sha}" ] && [ "${done_sha}" = "${a}" ]; then
-                continue
-              fi
-              out="${out} ${i}"
-            done
-            echo "${out}"
-            return 0
-          }
-
-          do_sync() {
-            local idxs="$1" i t u before after created
-            ensure_repo || { echo "::error::clone failed"; return 1; }
-            git -C "${WORK}" fetch --quiet origin "+refs/heads/*:refs/remotes/origin/*" || { echo "::error::fetch origin failed"; return 1; }
-            for i in ${idxs}; do
-              t="${TARGETS[$i]}"
-              u="${UPS[$i]}"
-              created=0
-              echo "::group::sync ${t} <- ${u}"
-              if ! git -C "${WORK}" fetch --quiet upstream "+refs/heads/${u}:refs/remotes/upstream/${u}" --no-tags; then
-                echo "::error::fetch upstream/${u} failed"
-                echo "::endgroup::"
-                return 1
-              fi
-              if git -C "${WORK}" rev-parse --verify --quiet "refs/remotes/origin/${t}" >/dev/null; then
-                if ! git -C "${WORK}" checkout --force -B "${t}" "refs/remotes/origin/${t}"; then
-                  echo "::error::checkout ${t} failed"
-                  echo "::endgroup::"
-                  return 1
-                fi
-              else
-                echo "fork branch ${t} not found, create it from upstream"
-                created=1
-                if ! git -C "${WORK}" checkout --force -B "${t}" "refs/remotes/upstream/${u}"; then
-                  echo "::error::create ${t} failed"
-                  echo "::endgroup::"
-                  return 1
-                fi
-              fi
-              before=$(git -C "${WORK}" rev-parse HEAD)
-              if ! git -C "${WORK}" merge --no-edit "refs/remotes/upstream/${u}"; then
-                echo "::error::merge conflict, nothing pushed. Conflicted files:"
-                git -C "${WORK}" status --short | grep -E '^(UU|AA|DU|UD|AU|UA)' || true
-                git -C "${WORK}" merge --abort >/dev/null 2>&1 || true
-                echo "::endgroup::"
-                return 1
-              fi
-              if [ -f "${WORK}/scripts/prune-devices.sh" ]; then
-                if ! ( cd "${WORK}" && bash scripts/prune-devices.sh ); then
-                  echo "::error::prune-devices.sh failed"
-                  echo "::endgroup::"
-                  return 1
-                fi
-                if [ -n "$(git -C "${WORK}" status --porcelain)" ]; then
-                  git -C "${WORK}" add -A
-                  git -C "${WORK}" commit -qm "devices: keep only the supported ones"
-                fi
-              fi
-              after=$(git -C "${WORK}" rev-parse HEAD)
-              if [ "${before}" = "${after}" ] && [ "${created}" = "0" ]; then
-                echo "${t} already contains upstream/${u}, nothing to push"
-              else
-                if ! git -C "${WORK}" push --quiet origin "HEAD:refs/heads/${t}"; then
-                  echo "::error::push ${t} failed"
-                  echo "::endgroup::"
-                  return 1
-                fi
-                echo "Pushed ${t} -> $(git -C "${WORK}" rev-parse --short HEAD)"
-              fi
-              echo "${t}=$(git -C "${WORK}" rev-parse "refs/remotes/upstream/${u}")" >> "${DONEFILE}"
-              echo "::endgroup::"
-            done
-          }
-
-          while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            idxs=$(diff_branches) || exit 1
-            if [ -z "${idxs}" ]; then
-              echo "No update"
-            else
-              echo "Upstream moved, start syncing"
-              do_sync "${idxs}" || exit 1
-              continue
-            fi
-            sleep 300
-          done
-
-          echo "55 min budget reached, exit normally, next hourly run continues"
+          before=$(git rev-parse HEAD)
+          if ! git merge --no-edit "refs/remotes/upstream/$BRANCH"; then
+            echo "::error::merge conflict, nothing pushed"
+            git status --short | grep -E '^(UU|AA|DU|UD|AU|UA)' || true
+            git merge --abort 2>/dev/null || true
+            exit 1
+          fi
+          after=$(git rev-parse HEAD)
+          if [ "$before" = "$after" ]; then
+            echo "already contains upstream/$BRANCH"
+            exit 0
+          fi
+          if ! git push --quiet origin "HEAD:refs/heads/$BRANCH"; then
+            echo "::error::push failed"
+            exit 1
+          fi
+          echo "pushed $(git rev-parse --short HEAD) to $BRANCH"
