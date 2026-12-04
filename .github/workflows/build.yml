@@ -173,10 +173,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  bare:
+    name: Recovery for d1x
+    needs: [tools]
+    if: github.event_name != 'workflow_dispatch' || inputs.device == '' || inputs.device == 'd1x'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - name: Make the tools runnable
+        run: chmod +x tools/skyward tools/skyward-pack
+      - name: Check the stock recovery
+        env:
+          STOCK_SHA256: 676781814035c4859b068edc09d155d172ea26cb340d2fbce2de4a8e68ec64d2
+        run: echo "$STOCK_SHA256  stock/d1x-recovery.img" | sha256sum --check
+      - name: Pack the recovery
+        id: pack
+        env:
+          STOCK: crDroid-A17-20261025
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          name="skyward-$version-d1x-$STOCK"
+          mkdir out
+          tools/skyward-pack recovery --stock stock/d1x-recovery.img --binary tools/skyward --system-init tools/system-init \
+            --config devices/d1x.toml --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Zip the image
+        working-directory: out
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: zip -9 "$NAME.zip" "$NAME.img"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.pack.outputs.name }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish the release
     if: github.ref_type == 'tag' && needs.devices.outputs.count != '0'
-    needs: [tag, check, devices, recovery]
+    needs: [tag, check, devices, recovery, bare]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -210,3 +251,4 @@ jobs:
             zips+=("$zip#$model ($device)")
           done
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes "${zips[@]}" images/SHA256SUMS
+#（注：内容由AI生成）
