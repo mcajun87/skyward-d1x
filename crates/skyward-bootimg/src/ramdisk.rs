@@ -65,6 +65,10 @@ impl Compression {
         match compressed {
             [0x1f, 0x8b, ..] => Ok(Compression::Gzip),
             [0x04, 0x22, 0x4d, 0x18, ..] => Ok(Compression::Lz4),
+            // The legacy framing `lz4 -l` writes, which is what `lz4_tool`
+            // packs a ramdisk in, and what the kernel's initramfs unpacker
+            // reads: the stream `encode` writes is one `decode` must read.
+            [0x02, 0x21, 0x4c, 0x18, ..] => Ok(Compression::Lz4),
             [0x5d, _, _, _, _, _, _, _, _, _, _, _, _, ..] => Ok(Compression::Lzma),
             _ => bail!("{what} is neither an LZ4 frame nor a gzip stream"),
         }

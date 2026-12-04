@@ -10,6 +10,12 @@ runs:
     - name: Install the toolchain rust-toolchain.toml names
       shell: bash
       run: rustup toolchain install
+    # The boot ramdisks the tests pack are compressed with the reference `lz4`
+    # in legacy framing, so the tests run the tool the packer runs, and the
+    # image they read back is unpacked with what the kernel unpacks it with.
+    - name: Install the reference lz4
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends lz4
     - uses: Swatinem/rust-cache@v2
     - name: Install the Android NDK
       id: ndk
