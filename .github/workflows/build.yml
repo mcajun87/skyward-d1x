@@ -193,15 +193,30 @@ jobs:
       - name: Pack the recovery
         id: pack
         env:
-          STOCK: crDroid-A17-20261025
+          STOCK: crDroid-A17-20261128-v13.1
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
           name="skyward-$version-d1x-$STOCK"
           mkdir out
           tools/skyward-pack recovery --stock stock/d1x-recovery.img --binary tools/skyward --system-init tools/system-init \
-            --config devices/d1x.toml --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
-            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+            --config devices/d1x.toml --font resources/fonts/MiSansVF-ui.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt --cjk resources/fonts/MiSansCJK.ttf --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Sign the image
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          curl -sSL -o avbtool.py https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/avbtool.py
+          curl -sSL -o testkey_rsa4096.pem https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/test/data/testkey_rsa4096.pem
+          python3 avbtool.py erase_footer --image "out/$NAME.img"
+          python3 avbtool.py add_hash_footer --image "out/$NAME.img" --partition_size 67633152 --partition_name recovery \
+            --algorithm SHA256_RSA4096 --key testkey_rsa4096.pem --rollback_index 1 --rollback_index_location 0 \
+            --prop "com.android.build.recovery.fingerprint:samsung/twrp_d1x/d1x:16/BP2A.250605.031.A2/eng.lenovo:eng/test-keys" \
+            --prop "com.android.build.boot.os_version:17" \
+            --prop "com.android.build.boot.security_patch:2026-11-01"
+          cp "out/$NAME.img" out/recovery.img
+          python3 avbtool.py verify_image --image out/recovery.img
+          rm out/recovery.img
       - name: Zip the image
         working-directory: out
         env:

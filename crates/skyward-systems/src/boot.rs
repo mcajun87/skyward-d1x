@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use skyward_block::area::Area;
-use skyward_bootimg::{BootImage, Ramdisk, lz4_legacy};
+use skyward_bootimg::{BootImage, Header, Ramdisk, lz4_legacy};
 
 /// Where the program finds what to start, in the ramdisk.
 pub const START: &str = "skyward/system.toml";
@@ -39,6 +39,7 @@ impl Start {
 fn archive(at: &str, program: &[u8], start: &Start) -> Result<Vec<u8>> {
     let mut rd = Ramdisk {
         entries: Vec::new(),
+        compression: skyward_bootimg::Compression::Lz4,
     };
     rd.add(at, 0o750, program.to_vec())?;
     rd.add(
@@ -148,9 +149,10 @@ pub(crate) mod tests {
             v4_signature_size: Some(0),
         };
         let mut image = BootImage {
-            header,
+            header: Header::V3(header),
             kernel: Vec::new(),
             ramdisk: ramdisk.to_vec(),
+            dtbo: Vec::new(),
         }
         .to_bytes()
         .unwrap();

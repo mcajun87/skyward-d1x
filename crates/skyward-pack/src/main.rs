@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 mod avb;
 mod described;
 
-use skyward_bootimg::{BootImage, Ramdisk};
+use skyward_bootimg::{BootImage, Compression, Header, Ramdisk};
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -68,6 +68,10 @@ enum Cmd {
         /// The monospaced typeface's licence, which goes with it.
         #[arg(long)]
         mono_license: PathBuf,
+        /// The typeface the UI falls back to for what the UI one has no
+        /// glyph for: names off the phone, an SSID above all.
+        #[arg(long)]
+        cjk: Option<PathBuf>,
         /// The phone's own wpa_supplicant, added as /system/bin/wpa_supplicant.
         #[arg(long)]
         wpa_supplicant: Option<PathBuf>,
@@ -145,6 +149,7 @@ fn main() -> Result<()> {
             font,
             mono,
             mono_license,
+            cjk,
             wpa_supplicant,
             wpa_cli,
             out,
@@ -189,6 +194,9 @@ fn main() -> Result<()> {
             rd.add(paths::FONT, 0o644, read(&font)?)?;
             rd.add(paths::MONO, 0o644, read(&mono)?)?;
             rd.add(paths::MONO_LICENSE, 0o644, read(&mono_license)?)?;
+            if let Some(path) = &cjk {
+                rd.add("skyward/MiSansCJK.ttf", 0o644, read(path)?)?;
+            }
             // A stock ramdisk may run logd without any scheduling profiles,
             // and logd stops as soon as it cannot find the one it asks for.
             if rd.find(paths::TASK_PROFILES).is_none() {
@@ -210,7 +218,11 @@ fn main() -> Result<()> {
                 b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n",
             );
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = rd.encode()?;
+            let compression = match img.header {
+                Header::Legacy(_) => Compression::Lzma,
+                Header::V3(_) => rd.compression,
+            };
+            img.ramdisk = rd.encode_as(compression)?;
             let bytes = img.to_bytes()?;
             write(
                 &out,
@@ -387,13 +399,12 @@ fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
 
 fn list(image: &Path) -> Result<()> {
     let img = BootImage::read(image)?;
-    let h = &img.header;
     println!(
-        "header v{}  kernel {} bytes  ramdisk {} bytes  {:?}",
-        h.header_version(),
+        "header v{}  kernel {} bytes  ramdisk {} bytes  {}",
+        img.header.header_version(),
         img.kernel.len(),
         img.ramdisk.len(),
-        h.osversionpatch
+        img.header.osversionpatch()
     );
     if img.ramdisk.is_empty() {
         return Ok(());

@@ -46,16 +46,51 @@ impl Entry {
 /// device numbers exactly as the archive had them.
 pub struct Ramdisk {
     pub entries: Vec<Entry>,
+    pub compression: Compression,
+}
+
+/// How the archive in an image is compressed, as the image's own kernel reads
+/// it: the LZ4 frame the images built from Android 10 on carry, or the gzip
+/// the images built before them carry.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Compression {
+    Lz4,
+    Gzip,
+    Lzma,
+}
+
+impl Compression {
+    /// The compression `compressed` opens in, by what it starts with.
+    fn of(compressed: &[u8], what: &str) -> Result<Self> {
+        match compressed {
+            [0x1f, 0x8b, ..] => Ok(Compression::Gzip),
+            [0x04, 0x22, 0x4d, 0x18, ..] => Ok(Compression::Lz4),
+            [0x5d, _, _, _, _, _, _, _, _, _, _, _, _, ..] => Ok(Compression::Lzma),
+            _ => bail!("{what} is neither an LZ4 frame nor a gzip stream"),
+        }
+    }
 }
 
 impl Ramdisk {
-    /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
-    /// boot images carry.
+    /// Unpack a compressed newc archive, as Android boot images carry one: in
+    /// the LZ4 frame the images built from Android 10 on use, or in the gzip
+    /// the images built before them use.
     pub fn decode(compressed: &[u8]) -> Result<Self> {
+        let compression = Compression::of(compressed, "the ramdisk")?;
         let mut cpio = Vec::new();
-        lz4_flex::frame::FrameDecoder::new(compressed)
-            .read_to_end(&mut cpio)
-            .context("lz4 decode")?;
+        match compression {
+            Compression::Lz4 => lz4_flex::frame::FrameDecoder::new(compressed)
+                .read_to_end(&mut cpio)
+                .context("lz4 decode")?,
+            Compression::Gzip => flate2::read::GzDecoder::new(compressed)
+                .read_to_end(&mut cpio)
+                .context("gzip decode")?,
+            Compression::Lzma => {
+                let mut out = xz_tool(&["-d", "-c"], compressed)?;
+                cpio.append(&mut out);
+                out.len()
+            }
+        };
         let mut entries = Vec::new();
         let mut rest = Cursor::new(cpio.as_slice());
         loop {
@@ -80,14 +115,37 @@ impl Ramdisk {
             entries.push(entry);
             rest = r.finish().context("cpio entry end")?;
         }
-        Ok(Ramdisk { entries })
+        Ok(Ramdisk {
+            entries,
+            compression,
+        })
     }
 
     /// Pack as a newc archive compressed the way AOSP packs boot ramdisks,
     /// with the reference `lz4` tool in legacy framing (the kernel's initramfs
     /// unpacker reads no other LZ4 framing) at its highest compression.
     pub fn encode(&self) -> Result<Vec<u8>> {
-        lz4_tool(&self.archive()?)
+        self.encode_as(self.compression)
+    }
+
+    /// Pack as a newc archive compressed `compression`'s way, whatever way
+    /// the archive was decoded from.
+    pub fn encode_as(&self, compression: Compression) -> Result<Vec<u8>> {
+        let archive = self.archive()?;
+        match compression {
+            Compression::Lz4 => lz4_tool(&archive),
+            Compression::Gzip => {
+                let mut out = Vec::new();
+                flate2::write::GzEncoder::new(&mut out, flate2::Compression::best())
+                    .write_all(&archive)
+                    .context("gzip encode")?;
+                Ok(out)
+            }
+            Compression::Lzma => xz_tool(
+                &["--format=lzma", "--lzma1=preset=9,dict=64MiB", "-c"],
+                &archive,
+            ),
+        }
     }
 
     /// Pack as a newc archive, uncompressed.
@@ -312,6 +370,32 @@ pub fn lz4_legacy(input: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `input` through `xz` with `args`, which is how a ramdisk is compressed and
+/// unpacked in LZMA's alone framing: the dictionary of 64 MiB is the one the
+/// phone's loader reads a recovery ramdisk of, and a smaller one leaves the
+/// ramdisk it unpacks past the 16 MiB a d1x recovery boots under.
+fn xz_tool(args: &[&str], input: &[u8]) -> Result<Vec<u8>> {
+    let mut child = Command::new("xz")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("run xz (install it, e.g. `apt-get install xz-utils`)")?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let out = child.wait_with_output().context("xz")?;
+    writer
+        .join()
+        .ok()
+        .and_then(|r| r.ok())
+        .context("write to xz")?;
+    if !out.status.success() {
+        bail!("xz failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(out.stdout)
+}
+
 fn lz4_tool(input: &[u8]) -> Result<Vec<u8>> {
     let mut child = Command::new("lz4")
         .args(["-l", "-12", "--favor-decSpeed", "-c"])
@@ -341,6 +425,7 @@ mod tests {
     fn round_trip_keeps_metadata() {
         let mut rd = Ramdisk {
             entries: Vec::new(),
+            compression: Compression::Lz4,
         };
         rd.add("system/bin/recovery", 0o750, b"binary".to_vec())
             .unwrap();
@@ -412,12 +497,14 @@ mod tests {
     fn a_stream_after_the_vendor_ramdisk_is_read_on_into() {
         let mut vendor = Ramdisk {
             entries: Vec::new(),
+            compression: Compression::Lz4,
         };
         vendor
             .add("lib/modules/ufs_qcom.ko", 0o644, b"module".to_vec())
             .unwrap();
         let mut ours = Ramdisk {
             entries: Vec::new(),
+            compression: Compression::Lz4,
         };
         ours.add("init", 0o750, b"program".to_vec()).unwrap();
         let joined = [
@@ -436,6 +523,7 @@ mod tests {
     fn a_link_is_kept_as_a_link_to_its_target() {
         let mut rd = Ramdisk {
             entries: Vec::new(),
+            compression: Compression::Lz4,
         };
         rd.add("system/bin/recovery", 0o750, b"binary".to_vec())
             .unwrap();
@@ -505,6 +593,7 @@ mod tests {
                 mine("system/bin/init", S_IFREG | 0o750, b"new program"),
                 mine("system/bin/pipe", S_IFIFO | 0o600, b""),
             ],
+            compression: Compression::Lz4,
         };
         rd.unpack(root).unwrap();
         let meta = |name: &str| fs::symlink_metadata(root.join(name)).unwrap();
@@ -560,6 +649,7 @@ mod tests {
         fs::write(dir.path().join("lib/modules.load"), b"").unwrap();
         let rd = Ramdisk {
             entries: vec![mine("lib", S_IFREG | 0o644, b"a file")],
+            compression: Compression::Lz4,
         };
         assert!(rd.unpack(dir.path()).is_err());
         assert!(dir.path().join("lib/modules.load").exists());
@@ -569,6 +659,7 @@ mod tests {
     fn a_link_already_there_is_pointed_anew_keeping_the_rest_of_its_entry() {
         let mut rd = Ramdisk {
             entries: Vec::new(),
+            compression: Compression::Lz4,
         };
         rd.add("system/bin/ziptool", 0o755, b"binary".to_vec())
             .unwrap();
