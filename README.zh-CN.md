@@ -14,14 +14,6 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 ## 功能
 
-### 双系统
-
-![一台手机可以安装两个系统](slides/zh-CN/out/01-dual-boot.png)
-
-![切换系统只改写两个分区](slides/zh-CN/out/02-dual-boot-partitions.png)
-
-第二系统的安装包格式和启动过程见下文的[双系统的工作方式](#双系统的工作方式)。
-
 ### 解密
 
 ![用锁屏图案或密码解密 data 分区](slides/zh-CN/out/03-decrypt.png)
@@ -78,7 +70,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 - 重启到系统、recovery、fastboot、bootloader 和 EDL，切换启动槽位
 - 浅色和深色模式
-- 15 种语言：简体中文、繁體中文、English、Türkçe、Русский、Українська、Español、Português (Brasil)、Bahasa Indonesia、Tiếng Việt、Deutsch、Français、Italiano、Polski 和日本語。系统语言在这些语言之中时，Skyward 启动后使用系统语言，其他情况使用英文
+- 3 种语言：简体中文、繁體中文、English。系统语言在这些语言之中时，Skyward 启动后使用系统语言，其他情况使用英文
 
 ### 没有系统时
 
@@ -89,34 +81,6 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | 机型 | 代号 | 测试的系统版本 |
 | --- | --- | --- |
 | 小米 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM（Android 17） |
-| 小米 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM（Android 16） |
-| REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM（Android 17） |
-| 小米 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM（Android 16） |
-
-### 🚧 施工中
-
-这些机型的镜像按照各自的原厂固件构建，还没有在真机上试过。屏幕、触摸、WLAN 和振动已经配置好。解密 data 分区所需的程序由 Skyward 在手机上从已安装系统的 init 脚本和服务描述中读出，每个机型的读取结果都用原厂固件核对过，这些程序在这些机型上的运行情况还没有验证。
-
-| 机型 | 代号 | 构建所用的系统版本 |
-| --- | --- | --- |
-| 🚧 小米 13 | `fuxi` | OS3.0.309.0.WMCCNXM（Android 16） |
-| 🚧 小米 13 Pro | `nuwa` | OS3.0.312.0.WMBCNXM（Android 16） |
-| 🚧 小米 14 | `houji` | OS4.0.2.0.XNCCNXM（Android 17） |
-| 🚧 小米 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM（Android 16） |
-| 🚧 小米 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM（Android 16） |
-| 🚧 小米 15 | `dada` | OS4.0.4.0.XOCCNXM（Android 17） |
-| 🚧 小米 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM（Android 16） |
-| 🚧 小米 17 | `pudding` | OS4.0.4.0.XPCCNXM（Android 17） |
-| 🚧 小米 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM（Android 17） |
-| 🚧 小米 17 Pro Max | `popsicle` | OS4.0.4.0.XPBCNXM（Android 17） |
-| 🚧 小米 17 Max | `byron` | OS3.0.310.0.WAFCNXM（Android 16） |
-| 🚧 REDMI K80 | `zorn` | OS3.0.309.0.WOKCNXM（Android 16） |
-| 🚧 REDMI K80 Pro | `miro` | OS3.0.305.0.WOMCNXM（Android 16） |
-| 🚧 REDMI K90 | `annibale` | OS3.0.307.0.WPKCNXM（Android 16） |
-| 🚧 REDMI K90 Pro Max | `myron` | OS4.0.4.0.XPMCNXM（Android 17） |
-| 🚧 REDMI K90 Ultra | `warsaw` | OS3.0.309.0.WHPCNXM（Android 16） |
-| 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM（Android 17） |
-| 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM（Android 17） |
 
 ## 安装 Skyward
 
