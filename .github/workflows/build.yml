@@ -109,6 +109,10 @@ jobs:
   recovery:
     name: Recovery for ${{ matrix.device }}
     needs: [tools, devices]
+    # A push names no device, so there is nothing for the matrix to build and
+    # GitHub refuses an empty one outright: the run then fails whatever the
+    # rest did. The job is skipped instead, and the bare job below builds d1x.
+    if: needs.devices.outputs.devices != '[]'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
