@@ -1,0 +1,200 @@
+# 同步上游：把 kirklin/skyward 的新提交并进来，同时保住本仓库自己的改动。
+#
+# 规则：
+#   1. 先按普通合并跑。没有冲突、也没碰到下面 PROTECTED 里的文件，就直接提交到 main。
+#   2. 有冲突：整个合并改用「上游优先」重来（-X theirs），冲突一律取上游的版本，
+#      然后把 PROTECTED 里的文件按本仓库 main 的样子恢复回去。
+#   3. 只要动过 PROTECTED 里的文件，或者有过冲突，就不直推 main，
+#      改推到 upstream-sync 分支并开一个 PR，由人看一眼再合。
+#
+# 这样上游的代码、文档、其它设备的 toml 都能进来；而说明文档、d1x 的设备配置、
+# 底包、自定义字体、自定义 build.yml 永远是本仓库说了算。
+
+name: 同步上游
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 只合并不推送，把结果打到日志
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-skyward-d1x-main
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/kirklin/skyward.git
+  BRANCH: main
+  SYNC_BRANCH: upstream-sync
+  # 这些路径只认本仓库的版本，上游改了也不采纳。
+  # 想加：写在这里，一行一个，支持目录（比如 devices/d1x.toml 换成 devices/ 就会连
+  # 上游新增的设备一起挡住，一般不建议）。
+  PROTECTED: |
+    README.md
+    README.zh-CN.md
+    devices/d1x.toml
+    stock/d1x-recovery.img
+    resources/fonts/MiSansCJK.ttf
+    resources/fonts/MiSansVF-ui.ttf
+    .github/workflows/build.yml
+
+jobs:
+  sync:
+    name: 合并上游并保住本地改动
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 合并
+        id: merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM" 2>/dev/null || git remote set-url upstream "$UPSTREAM"
+          if ! git fetch --quiet upstream "+refs/heads/$BRANCH:refs/remotes/upstream/$BRANCH"; then
+            echo "::error::拉取上游 $UPSTREAM 失败"
+            exit 1
+          fi
+
+          base=$(git rev-parse HEAD)
+          mapfile -t keep < <(printf '%s\n' "$PROTECTED" | sed '/^[[:space:]]*$/d')
+
+          if git merge-base --is-ancestor "refs/remotes/upstream/$BRANCH" HEAD; then
+            echo "结论：已经包含上游，没有新提交"
+            echo "result=uptodate" >> "$GITHUB_OUTPUT"
+            {
+              echo "### 没有新提交"
+              echo "本仓库已经包含 \`upstream/$BRANCH\` 的全部提交。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # 上游这一轮碰过哪些受保护文件（用来提示哪些上游改动被跳过了）
+          upstream_touched=""
+          if [ "${#keep[@]}" -gt 0 ]; then
+            mb=$(git merge-base "$base" "refs/remotes/upstream/$BRANCH" 2>/dev/null || echo "")
+            if [ -n "$mb" ]; then
+              upstream_touched=$(git diff --name-only "$mb" "refs/remotes/upstream/$BRANCH" -- "${keep[@]}" || true)
+            fi
+          fi
+
+          # 第一轮：普通合并
+          mode=clean
+          if ! git merge --no-commit --no-ff "refs/remotes/upstream/$BRANCH"; then
+            git merge --abort 2>/dev/null || true
+            # 第二轮：冲突按上游处理
+            if git merge --no-commit --no-ff -X theirs "refs/remotes/upstream/$BRANCH"; then
+              mode=theirs
+            else
+              git merge --abort 2>/dev/null || true
+              echo "::error::有无法自动合并的冲突（多半是上游删了、本仓库改了这种），本次未推送"
+              git status --short | sed -n '1,30p'
+              echo "result=failed" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          fi
+
+          # 把受保护文件恢复成本仓库 main 的版本
+          restored=()
+          for f in "${keep[@]}"; do
+            if ! git cat-file -e "$base:$f" 2>/dev/null; then
+              continue   # 本仓库没有这个文件，没什么可保的
+            fi
+            if ! git diff --quiet "$base" -- "$f"; then
+              git checkout "$base" -- "$f"
+              restored+=("$f")
+            fi
+          done
+
+          # 合并之后没有任何实质改动（上游只动了受保护的文件）就别留空合并
+          if git diff --cached --quiet HEAD; then
+            git merge --abort 2>/dev/null || git reset --hard "$base" >/dev/null
+            echo "结论：上游这一轮的改动全部落在受保护路径上，未同步"
+            echo "result=protected-only" >> "$GITHUB_OUTPUT"
+            {
+              echo "### 全部改动都在受保护路径上"
+              printf -- '- `%s`\n' ${upstream_touched:-（无）}
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git commit --no-edit --quiet
+          after=$(git rev-parse HEAD)
+          git diff --name-only "$base" "$after" > /tmp/changed.txt
+
+          {
+            echo "### 合并结果"
+            echo "- 上游：\`$(git rev-parse --short "$base")..$(git rev-parse --short "refs/remotes/upstream/$BRANCH")\`"
+            echo "- 方式：$([ "$mode" = clean ] && echo '普通合并，无冲突' || echo '有冲突，冲突处取上游')"
+            echo "- 落地提交：\`$(git rev-parse --short "$after")\`，改动 $(wc -l < /tmp/changed.txt) 个文件"
+            if [ "${#restored[@]}" -gt 0 ]; then
+              echo ""
+              echo "#### 已挡掉的上游改动（这些文件只保留本仓库版本）"
+              printf -- '- `%s`\n' "${restored[@]}"
+            fi
+            if [ -n "$upstream_touched" ]; then
+              echo ""
+              echo "#### 上游这轮动过的受保护文件"
+              printf -- '- `%s`\n' $upstream_touched
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            echo "dry run，不推送"
+            git --no-pager diff --stat "$base" "$after"
+            echo "result=dry-run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 干净合并、也没碰受保护文件，直推 main；否则走 PR
+          if [ "$mode" = clean ] && [ "${#restored[@]}" -eq 0 ] && git push --quiet origin "HEAD:refs/heads/$BRANCH"; then
+            echo "已直接推送到 $BRANCH"
+            echo "result=main" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git push --quiet --force origin "HEAD:refs/heads/$SYNC_BRANCH" || { echo "::error::推送 $SYNC_BRANCH 失败"; exit 1; }
+          echo "已推送到 $SYNC_BRANCH，准备开 PR"
+          echo "result=pr" >> "$GITHUB_OUTPUT"
+
+      - name: 开 PR
+        if: steps.merge.outputs.result == 'pr'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          title="同步上游（$(date -u +%Y-%m-%d)）"
+          {
+            echo "自动合并上游 \`kirklin/skyward\` 的结果。冲突处取了上游版本，"
+            echo "受保护路径保留本仓库版本："
+            echo ""
+            echo '```'
+            printf '%s\n' "$PROTECTED" | sed '/^[[:space:]]*$/d'
+            echo '```'
+            echo ""
+            echo "合并前请看一眼工作流那一步的 summary，里面列了被挡掉的上游改动。"
+          } > /tmp/pr.md
+          number=$(gh pr list --head "$SYNC_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr comment "$number" --body "又跑了一轮：$(date -u '+%Y-%m-%d %H:%M UTC')"
+            echo "已有 PR #$number，已追加评论"
+          else
+            gh pr create --base "$BRANCH" --head "$SYNC_BRANCH" --title "$title" --body-file /tmp/pr.md
+          fi
