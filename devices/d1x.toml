@@ -1,0 +1,36 @@
+[device]
+codename = "d1x"
+brand = "Samsung"
+model = "Samsung Galaxy Note10 5G"
+# The phone is A-only: neither its partitions nor its recovery carry a slot,
+# and its recovery is one image flashed to one partition.
+ab = false
+soc = { hans = "Exynos 9825", hant = "Exynos 9825", en = "Exynos 9825" }
+
+[display]
+width = 1080
+height = 2280
+density = 420
+diagonal = 6.7
+corner_radius = 60
+
+[modules]
+# Exynos phones keep their kernel modules on the vendor partition, in
+# /vendor/lib/modules; there is no vendor_boot and no vendor_dlkm on this
+# one. The touchscreen, the panel and the charger are drivers the kernel
+# carries, so nothing is loaded here on top of what first-stage init does.
+sources = ["vendor"]
+
+# Partitions the phone's own table mounts, which its own programs and
+# drivers use: the WLAN's firmware and settings are read from /vendor, and
+# the baseband's identity and calibration from efs, which the table mounts
+# at /mnt/vendor/efs.
+[partitions]
+mounted = ["vendor", "efs"]
+
+# The baseband's settings, with the phone's IMEI, and the sensors'
+# calibration, all kept in efs. The persist partition is by-name/persistent
+# here and is left out: it reads as blank on this phone, with no file system
+# in its header, so there is nothing in it to take.
+[backup]
+efs = ["efs"]
