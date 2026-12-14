@@ -87,7 +87,7 @@ waits to be merged, super and the logical partitions in it are not flashed.
 
 - Reboot to system, recovery, fastboot, bootloader or EDL, and switch slots
 - Light and dark themes
-- 15 languages: 简体中文, 繁體中文, English, Skyward starts in the system's language where it speaks it,
+- 3 languages: 简体中文, 繁體中文, English, Skyward starts in the system's language where it speaks it,
   and in English otherwise
 
 ### Without a system
