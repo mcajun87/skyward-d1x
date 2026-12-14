@@ -97,11 +97,13 @@ jobs:
         env:
           DEVICE: ${{ inputs.device }}
         run: |
-          if [ -n "$DEVICE" ]; then
-            test -f "devices/$DEVICE.toml"
+          # This fork builds d1x, whose recovery is made of an image the
+          # repository keeps; a configuration with a stock build is built
+          # through the matrix only when one is named by hand.
+          if [ -n "$DEVICE" ] && grep -q '^\[stock\]' "devices/$DEVICE.toml"; then
             echo "devices=$(jq -nc --arg device "$DEVICE" '[$device]')" >> "$GITHUB_OUTPUT"
           else
-            echo "devices=$(basename -s .toml devices/*.toml | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+            echo "devices=[]" >> "$GITHUB_OUTPUT"
           fi
 
   recovery:
@@ -166,10 +168,71 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  bare:
+    name: Recovery for d1x
+    needs: [tools]
+    if: github.event_name != 'workflow_dispatch' || inputs.device == '' || inputs.device == 'd1x'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - name: Make the tools runnable
+        run: chmod +x tools/skyward tools/skyward-pack
+      # d1x has no stock build on a server: the whole recovery partition of
+      # the build it is made on is kept in the repository, and checked here.
+      - name: Check the stock recovery
+        env:
+          STOCK_SHA256: 676781814035c4859b068edc09d155d172ea26cb340d2fbce2de4a8e68ec64d2
+        run: echo "$STOCK_SHA256  stock/d1x-recovery.img" | sha256sum --check
+      - name: Pack the recovery
+        id: pack
+        env:
+          STOCK: crDroid-A17-20261128-v13.1
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then version="$GITHUB_REF_NAME"; else version="${GITHUB_SHA::7}"; fi
+          name="skyward-$version-d1x-$STOCK"
+          mkdir out
+          tools/skyward-pack recovery --stock stock/d1x-recovery.img --binary tools/skyward --system-init tools/system-init \
+            --config devices/d1x.toml --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      # The phone's bootloader holds the rollback index of the partition and
+      # reads the footer's signature: the footer the packer lays says NONE, so
+      # it is replaced with one signed by the key the bootloader's own build
+      # takes, over the same partition.
+      - name: Sign the image
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          curl -sSL -o avbtool.py https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/avbtool.py
+          curl -sSL -o testkey_rsa4096.pem https://raw.githubusercontent.com/LineageOS/android_external_avb/lineage-21.0/test/data/testkey_rsa4096.pem
+          python3 avbtool.py erase_footer --image "out/$NAME.img"
+          python3 avbtool.py add_hash_footer --image "out/$NAME.img" --partition_size 67633152 --partition_name recovery \
+            --algorithm SHA256_RSA4096 --key testkey_rsa4096.pem --rollback_index 1 --rollback_index_location 0 \
+            --prop "com.android.build.boot.os_version:17" \
+            --prop "com.android.build.boot.security_patch:2026-11-01"
+          cp "out/$NAME.img" out/recovery.img
+          python3 avbtool.py verify_image --image out/recovery.img
+          rm out/recovery.img
+      - name: Zip the image
+        working-directory: out
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: zip -9 "$NAME.zip" "$NAME.img"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ steps.pack.outputs.name }}.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish the release
     if: github.ref_type == 'tag'
-    needs: [tag, check, recovery]
+    needs: [tag, check, recovery, bare]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
