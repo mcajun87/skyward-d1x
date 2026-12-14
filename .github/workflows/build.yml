@@ -204,7 +204,8 @@ jobs:
           name="skyward-$version-d1x-$STOCK"
           mkdir out
           tools/skyward-pack recovery --stock stock/d1x-recovery.img --binary tools/skyward --system-init tools/system-init \
-            --config devices/d1x.toml --font resources/fonts/MiSans-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --config devices/d1x.toml --os-version 2099-12 \
+            --font resources/fonts/MiSans-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The phone's bootloader holds the rollback index of the partition and

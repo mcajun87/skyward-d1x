@@ -59,6 +59,12 @@ enum Cmd {
         /// The device configuration, devices/<codename>.toml.
         #[arg(long)]
         config: PathBuf,
+        /// The build the image says it was made on, as year-month, where it is
+        /// not the stock image's own: a phone whose key service refuses keys
+        /// made under a newer build than the recovery's reads this, and a
+        /// recovery built on an older stock one has to name a newer build.
+        #[arg(long)]
+        os_version: Option<String>,
         /// The UI typeface.
         #[arg(long)]
         font: PathBuf,
@@ -136,6 +142,7 @@ fn main() -> Result<()> {
             binary,
             system_init,
             config,
+            os_version,
             font,
             mono,
             mono_license,
@@ -143,6 +150,10 @@ fn main() -> Result<()> {
         } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
+            if let Some(version) = &os_version {
+                let (year, month) = os_version_of(version)?;
+                img.header.set_os_version(year, month);
+            }
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
@@ -313,6 +324,21 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
     Ok(())
 }
 
+/// The year and the month a build is named by, as `year-month`, which a boot
+/// image's header keeps as eleven bits: the year since 2000, then the month.
+fn os_version_of(text: &str) -> Result<(u32, u32)> {
+    let (year, month) = text
+        .split_once('-')
+        .with_context(|| format!("{text} is not a build, which is written year-month"))?;
+    let year: u32 = year.parse().with_context(|| format!("{text} names no year"))?;
+    let month: u32 = month.parse().with_context(|| format!("{text} names no month"))?;
+    ensure!(
+        (2000..=2127).contains(&year) && (1..=12).contains(&month),
+        "{text} is not a build a header can hold"
+    );
+    Ok((year, month))
+}
+
 /// The size of the partition `stock` fills: all of it, as the phone and a
 /// full update package hold it, which its AVB footer ends.
 fn partition_size(stock: &Path) -> Result<usize> {
@@ -413,6 +439,15 @@ fn list(image: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_is_read_off_the_year_and_month_it_is_written_as() {
+        assert_eq!(os_version_of("2099-12").unwrap(), (2099, 12));
+        assert_eq!(os_version_of("2026-11").unwrap(), (2026, 11));
+        assert!(os_version_of("209912").is_err());
+        assert!(os_version_of("2099-13").is_err());
+        assert!(os_version_of("1999-12").is_err());
+    }
 
     #[test]
     fn the_lines_that_set_a_name_are_the_only_ones_left_out() {

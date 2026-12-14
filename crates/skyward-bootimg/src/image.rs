@@ -6,6 +6,8 @@ use std::path::Path;
 const PAGE: usize = 4096;
 const MAGIC: &[u8; 8] = b"ANDROID!";
 const V0_HEADER_LEN: usize = 1632;
+/// Where a version 0, 1 or 2 header keeps the build the image was made on.
+const OS_VERSION_AT: usize = 44;
 
 /// A boot image split into its header, kernel and ramdisk, and, for an image
 /// whose header is a version 1 one that carries it, the device tree table the
@@ -48,6 +50,19 @@ impl Header {
         match self {
             Header::V3(h) => format!("{:?}", h.osversionpatch),
             Header::Legacy(_) => String::new(),
+        }
+    }
+
+    /// Say the image was made on `year`-`month`. A Samsung phone's key service
+    /// refuses a key made under a build newer than the one the recovery it runs
+    /// was made on, so a recovery built on top of an older stock one has to
+    /// name a build at least as new as the system it is used on, and one named
+    /// far enough ahead stays right across the system's own updates.
+    pub fn set_os_version(&mut self, year: u32, month: u32) {
+        let level = ((year - 2000) << 4) | month;
+        match self {
+            Header::V3(h) => h.osversionpatch = abootimg_oxide::OsVersionPatch(level),
+            Header::Legacy(l) => l.set_u32(OS_VERSION_AT, level),
         }
     }
 }
