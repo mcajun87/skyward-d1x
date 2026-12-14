@@ -187,6 +187,10 @@ jobs:
         env:
           STOCK_SHA256: 676781814035c4859b068edc09d155d172ea26cb340d2fbce2de4a8e68ec64d2
         run: echo "$STOCK_SHA256  stock/d1x-recovery.img" | sha256sum --check
+      # The recovery partition is nearly all kernel: 49 MiB of its 64.5 MiB,
+      # which leaves room for a ramdisk of about 17 MiB. The whole variable
+      # typeface is 20 MiB by itself, so the image carries a subset of it
+      # instead: one weight, Latin and the GB 2312 characters.
       - name: Pack the recovery
         id: pack
         env:
@@ -196,7 +200,7 @@ jobs:
           name="skyward-$version-d1x-$STOCK"
           mkdir out
           tools/skyward-pack recovery --stock stock/d1x-recovery.img --binary tools/skyward --system-init tools/system-init \
-            --config devices/d1x.toml --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --config devices/d1x.toml --font resources/fonts/MiSans-subset.ttf --mono resources/fonts/KirkMono-Regular.ttf \
             --mono-license resources/fonts/KirkMono-OFL.txt --out "out/$name.img"
           echo "name=$name" >> "$GITHUB_OUTPUT"
       # The phone's bootloader holds the rollback index of the partition and
