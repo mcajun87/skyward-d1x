@@ -2510,6 +2510,7 @@ fn nezha(cfg: &DeviceConfig) -> DeviceInfo {
             health: Some("Good".into()),
             cycles: Some(300),
             design: Some(6_800_000),
+            rated: None,
             full: Some(6_543_000),
             voltage: Some(4_442_000),
             // The recovery has no fast charging handshake with the charger.

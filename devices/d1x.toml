@@ -1,3 +1,6 @@
+# Samsung Galaxy Note10 5G, the Korean one sold as the SM-N971N: Exynos
+# 9825, A-only, one recovery image flashed to one partition.
+
 [device]
 codename = "d1x"
 brand = "Samsung"
@@ -14,17 +17,34 @@ density = 420
 diagonal = 6.7
 corner_radius = 60
 
+# The cell in this phone is a 5000 mAh one at 3.85 V, which the fuel gauge
+# still reads as the 3500 mAh cell the phone shipped with: the capacity
+# shown is the cell's own, and health is left as the gauge reports it
+# rather than worked out against a calibration it no longer has.
+[battery]
+capacity_mah = 5000
+
+# The Exynos kernel is built into the image, so nothing is loaded on top of
+# what first-stage init does. The modules the vendor partition holds are
+# there for the running system, not for the recovery.
 [modules]
-# Exynos phones keep their kernel modules on the vendor partition, in
-# /vendor/lib/modules; there is no vendor_boot and no vendor_dlkm on this
-# one. The touchscreen, the panel and the charger are drivers the kernel
-# carries, so nothing is loaded here on top of what first-stage init does.
 sources = ["vendor"]
+
+# The motor is on the Samsung timed-output node rather than behind a
+# force-feedback device, as OrangeFox and TWRP drive it: the milliseconds
+# to run are written and the driver stops it by itself, so the strength
+# slider becomes how long a click runs, 20 ms at the lightest to 80 ms at
+# the strongest. The screen-off ticks are 40 ms whatever the slider says.
+[haptics]
+timed_output = "/sys/class/timed_output/vibrator/enable"
+strength = { lightest = 0.2, strongest = 1.0 }
 
 # Partitions the phone's own table mounts, which its own programs and
 # drivers use: the WLAN's firmware and settings are read from /vendor, and
 # the baseband's identity and calibration from efs, which the table mounts
-# at /mnt/vendor/efs.
+# at /mnt/vendor/efs. The rest of what the phone has — dtb, dtbo, param,
+# keydata, keyrefuge and sec_efs among them — the recovery finds by itself
+# under by-name, so no table of its own is needed to list them.
 [partitions]
 mounted = ["vendor", "efs"]
 
@@ -34,3 +54,22 @@ mounted = ["vendor", "efs"]
 # in its header, so there is nothing in it to take.
 [backup]
 efs = ["efs"]
+
+# The chip's driver, dhd, is built into the kernel rather than loaded as a
+# module, and it asks the firmware loader for its files under /etc/wifi. The
+# phone keeps them on the vendor partition, which the table above mounts, so
+# they are read from there and put where the loader looks.
+[wlan]
+auto_on = true
+modules = []
+firmware_dir = "/etc/wifi"
+firmware = [
+    { name = "bcmdhd_sta.bin", path = "/vendor/firmware/bcmdhd_sta.bin_b1" },
+    { name = "bcmdhd_clm.blob", path = "/vendor/firmware/bcmdhd_clm.blob" },
+    { name = "nvram_net.txt", path = "/vendor/firmware/nvram.txt_CS01_semco_b1" },
+]
+interface = "wlan0"
+supplicant = "/system/bin/wpa_supplicant"
+libraries = ["/vendor/lib64", "/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://connect.rom.miui.com/generate_204"

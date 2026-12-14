@@ -46,6 +46,10 @@ pub struct DeviceConfig {
     pub device: Device,
     #[serde(default)]
     pub display: Display,
+    /// The cell the phone carries, where it is not the one its fuel gauge
+    /// was calibrated for, as after a cell is replaced.
+    #[serde(default)]
+    pub battery: BatteryConfig,
     #[serde(default)]
     pub modules: Modules,
     #[serde(default)]
@@ -109,8 +113,16 @@ pub struct Stock {
 /// wpa_supplicant, which joins networks.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Wlan {
+    /// Bring the interface up as the recovery starts, without waiting for
+    /// the WLAN page to be opened.
+    #[serde(default)]
+    pub auto_on: bool,
     /// The driver's kernel modules; what they depend on loads first.
     pub modules: Vec<String>,
+    /// The folder the firmware loader looks in, where it is not the one the
+    /// recovery makes of its own: the driver's files are put there.
+    #[serde(default)]
+    pub firmware_dir: Option<String>,
     /// What is written once they are in, each value to its file, such as
     /// what tells a platform driver it may start the chip.
     #[serde(default)]
@@ -227,12 +239,21 @@ fn from_the_top(path: &Path) -> bool {
 /// and the ticks of the screen going off by the power key, made too.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Haptics {
+    /// The file a Samsung timed-output motor is started by, written the
+    /// number of milliseconds to run; the driver stops it by itself. A
+    /// phone whose motor is reached this way has no force-feedback
+    /// device, and is told a duration rather than given a frequency.
+    #[serde(default)]
+    pub timed_output: Option<String>,
     /// The driver's number for a click waveform it keeps, on phones whose
     /// driver plays the waveforms it keeps.
     #[serde(default)]
     pub click: Option<i16>,
     /// The file the driver says the motor's resonant frequency in, in
-    /// tenths of a hertz whatever its label.
+    /// tenths of a hertz whatever its label. A motor reached through
+    /// `timed_output` has none: what is written there is a duration, so no
+    /// frequency is asked of it.
+    #[serde(default)]
     pub resonance: String,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
@@ -306,6 +327,17 @@ pub struct Device {
     /// System property that carries the vendor OS version.
     #[serde(default = "default_os_version_prop")]
     pub os_version_prop: String,
+}
+
+/// The cell the phone carries, where it is not the one its fuel gauge was
+/// calibrated for: what the About page says the battery holds.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BatteryConfig {
+    /// The cell's marketed capacity in mAh. The gauge's own design capacity
+    /// stays what it is, since changing the number here does not
+    /// recalibrate it.
+    #[serde(default)]
+    pub capacity_mah: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -574,8 +606,18 @@ impl DeviceConfig {
             ensure!(plain && !folder.is_empty(), "[backup] data_skipped: {folder} is not a path from the top of {DATA}");
         }
         if let Some(haptics) = &cfg.haptics {
-            let file = &haptics.resonance;
-            ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+            match &haptics.timed_output {
+                // A timed-output motor is told a duration, so its resonance
+                // is neither read nor needed.
+                Some(file) => ensure!(
+                    from_the_top(Path::new(file)),
+                    "[haptics] timed_output: {file} is not an absolute path"
+                ),
+                None => {
+                    let file = &haptics.resonance;
+                    ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+                }
+            }
             let Strength { lightest, strongest } = haptics.strength;
             ensure!(
                 0.0 < lightest && lightest < strongest && strongest <= 1.0,
@@ -1043,5 +1085,18 @@ mod tests {
         assert!(!report.uses(Path::new("/vendor")));
         let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
+    }
+
+    #[test]
+    fn the_note10_reads_the_cell_it_carries_and_drives_its_motor_as_samsung_does() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/d1x.toml")).unwrap();
+        assert_eq!(cfg.battery.capacity_mah, Some(5000), "the cell put in it, not the one its gauge was set to");
+        let haptics = cfg.haptics.expect("the Note10 has a motor");
+        assert_eq!(haptics.timed_output.as_deref(), Some("/sys/class/timed_output/vibrator/enable"));
+        assert_eq!(haptics.resonance, "", "a timed-output motor is told a duration, not a frequency");
+        let wlan = cfg.wlan.expect("the Note10 has a WLAN");
+        assert!(wlan.auto_on, "its driver is up as the recovery starts, not on the page being opened");
+        assert_eq!(wlan.firmware_dir.as_deref(), Some("/etc/wifi"));
+        assert_eq!(wlan.firmware.len(), 3, "the dhd firmware and its calibration");
     }
 }

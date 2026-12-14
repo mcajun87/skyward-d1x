@@ -360,6 +360,7 @@ fn info() -> DeviceInfo {
             health: None,
             cycles: None,
             design: None,
+            rated: None,
             full: None,
             voltage: None,
             quick: false,

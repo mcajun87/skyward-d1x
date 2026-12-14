@@ -1265,6 +1265,7 @@ mod tests {
             health: Some("Good".into()),
             cycles: Some(169),
             design: Some(5_500_000),
+            rated: None,
             full: Some(5_095_000),
             voltage: Some(4_482_000),
             quick: false,

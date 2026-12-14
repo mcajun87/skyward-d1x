@@ -135,6 +135,9 @@ impl Worker {
     /// interface's libraries, and `servers` where the DNS servers the
     /// network gives are kept for whoever looks names up.
     pub fn start(cfg: Config, modules: Vec<PathBuf>, libraries: Option<PathBuf>, servers: Servers) -> Result<Worker> {
+        // A phone whose driver is ready as the recovery starts brings its
+        // interface up by itself, rather than on the WLAN page being opened.
+        let auto = cfg.auto_on;
         let (inbox, asked) = worker::telling().context("make the WLAN thread's inbox")?;
         let back = inbox.clone();
         let worker = worker::Worker::start("wlan", move |tell| {
@@ -153,7 +156,11 @@ impl Worker {
             };
             s.run(&asked);
         })?;
-        Ok(Worker { inbox, worker })
+        let started = Worker { inbox, worker };
+        if auto {
+            started.send(Command::On);
+        }
+        Ok(started)
     }
 
     pub fn send(&self, c: Command) {
@@ -750,8 +757,11 @@ impl Station {
 fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
     let net = Path::new("/sys/class/net").join(&cfg.interface);
     if !net.exists() {
+        // The firmware loader looks in one folder: the one the phone's own
+        // driver was built to ask, or else the recovery's.
+        let firmware = cfg.firmware_dir.as_deref().unwrap_or(FIRMWARE);
         for file in &cfg.firmware {
-            place(file)?;
+            place(file, firmware)?;
         }
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
@@ -788,8 +798,8 @@ fn still_coming_up(e: &anyhow::Error) -> bool {
 /// Put a file the driver asks for where the firmware loader looks. One the
 /// phone may be without is passed over where the phone has none, and the
 /// loader then tells the driver so, as it does in the phone's own system.
-fn place(file: &Firmware) -> Result<()> {
-    let to = Path::new(FIRMWARE).join(&file.name);
+fn place(file: &Firmware, firmware: &str) -> Result<()> {
+    let to = Path::new(firmware).join(&file.name);
     let dir = to.parent().expect("a firmware file is in a folder");
     fs::create_dir_all(dir).with_context(|| format!("make {}", dir.display()))?;
     let held = |path: &Path| match fs::read(path) {

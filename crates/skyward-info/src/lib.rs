@@ -144,6 +144,9 @@ pub struct Battery {
     pub cycles: Option<u32>,
     /// Design capacity in µAh.
     pub design: Option<u64>,
+    /// The cell's marketed capacity in µAh, where the configuration gives
+    /// one; the gauge's `design` stays what it was calibrated for.
+    pub rated: Option<u64>,
     /// Present full-charge capacity in µAh.
     pub full: Option<u64>,
     /// Voltage in µV.
@@ -301,6 +304,12 @@ pub fn collect(cfg: &DeviceConfig) -> Result<DeviceInfo> {
 /// who reads it oftener than the rest, or who goes on without it where it
 /// cannot be read, as the pages do when they come up.
 pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<DeviceInfo> {
+    let mut battery = battery;
+    if let Some(mah) = cfg.battery.capacity_mah
+        && let Some(b) = battery.as_mut()
+    {
+        b.rated = Some(u64::from(mah) * 1000);
+    }
     let d = &cfg.display;
     let unlocked = match skyward_block::boot_param("androidboot.vbmeta.device_state")?.as_deref() {
         None => None,
@@ -596,6 +605,7 @@ fn battery(root: &Path) -> Result<Option<Battery>> {
         health: read_opt(dir.join("health"))?,
         cycles: parse_opt(dir.join("cycle_count"), "cycle_count")?,
         design: parse_opt(dir.join("charge_full_design"), "charge_full_design")?,
+        rated: None,
         full: parse_opt(dir.join("charge_full"), "charge_full")?,
         voltage: parse_opt(dir.join("voltage_now"), "voltage_now")?,
         // How quickly the charger charges: 0 normally, then fast, flash,
