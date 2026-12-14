@@ -13,8 +13,6 @@ Skyward is a recovery written in Rust, from scratch.
 </p>
 
 ## Features
-
-
 ### Decryption
 
 ![Decrypt data with the screen lock](slides/en/out/03-decrypt.png)
@@ -99,7 +97,6 @@ waits to be merged, super and the logical partitions in it are not flashed.
 | Device | Codename | Tested system version |
 | --- | --- | --- |
 | Samsung SM-N971N 5G | `d1xks` | OS4.0.4.0.XPACNXM (Android 17) |
-
 ## Installing Skyward
 
 Skyward needs an unlocked bootloader. Download the zip for your phone from
@@ -123,8 +120,6 @@ adb in Skyward is a root shell that needs no authorization on the phone: anyone
 with the phone and a cable can reach its storage while it is in recovery. **adb
 debugging** in Settings turns it off, and it stays off across restarts until it is
 turned on again; `adb sideload`, file transfer and fastboot work either way.
-
-
 ## Building
 
 Skyward builds with the version of Rust that `rust-toolchain.toml` names, with its
