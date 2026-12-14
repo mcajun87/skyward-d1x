@@ -13,6 +13,7 @@ Skyward is a recovery written in Rust, from scratch.
 </p>
 
 ## Features
+
 ### Decryption
 
 ![Decrypt data with the screen lock](slides/en/out/03-decrypt.png)
