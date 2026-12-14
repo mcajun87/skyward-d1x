@@ -97,7 +97,7 @@ waits to be merged, super and the logical partitions in it are not flashed.
 
 | Device | Codename | Tested system version |
 | --- | --- | --- |
-| Samsung SM-N971N 5G | `d1xks` | OS4.0.4.0.XPACNXM (Android 17) |
+| Samsung Galaxy SM-N971N 5G | `d1xks` | OS4.0.4.0.XPACNXM (Android 17) |
 ## Installing Skyward
 
 Skyward needs an unlocked bootloader. Download the zip for your phone from
