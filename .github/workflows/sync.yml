@@ -99,12 +99,28 @@ jobs:
           mode=clean
           if ! git merge --no-commit --no-ff "refs/remotes/upstream/$BRANCH"; then
             git merge --abort 2>/dev/null || true
-            # 第二轮：冲突按上游处理
-            if git merge --no-commit --no-ff -X theirs "refs/remotes/upstream/$BRANCH"; then
-              mode=theirs
-            else
+            # 第二轮：冲突按上游处理。modify/delete 这类 -X theirs 不管，单独收尾。
+            git merge --no-commit --no-ff -X theirs "refs/remotes/upstream/$BRANCH" 2>/dev/null || true
+            mode=theirs
+            unmerged=$(git diff --name-only --diff-filter=U 2>/dev/null || true)
+            if [ -n "$unmerged" ]; then
+              mode=theirs+delete
+              while IFS= read -r f; do
+                [ -z "$f" ] && continue
+                if ! git cat-file -e "HEAD:$f" 2>/dev/null; then
+                  # 本仓库删掉的（比如小米那批设备配置）：继续删，不回填
+                  git rm -q -f "$f" 2>/dev/null || true
+                elif ! git cat-file -e "refs/remotes/upstream/$BRANCH:$f" 2>/dev/null; then
+                  # 上游删掉的：留本仓库的版本
+                  git checkout HEAD -- "$f" && git add -- "$f"
+                else
+                  git checkout --theirs -- "$f" 2>/dev/null && git add -- "$f"
+                fi
+              done <<< "$unmerged"
+            fi
+            if [ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]; then
               git merge --abort 2>/dev/null || true
-              echo "::error::有无法自动合并的冲突（多半是上游删了、本仓库改了这种），本次未推送"
+              echo "::error::仍有无法自动处理的冲突，本次未推送"
               git status --short | sed -n '1,30p'
               echo "result=failed" >> "$GITHUB_OUTPUT"
               exit 1
@@ -142,7 +158,13 @@ jobs:
           {
             echo "### 合并结果"
             echo "- 上游：\`$(git rev-parse --short "$base")..$(git rev-parse --short "refs/remotes/upstream/$BRANCH")\`"
-            echo "- 方式：$([ "$mode" = clean ] && echo '普通合并，无冲突' || echo '有冲突，冲突处取上游')"
+            case "$mode" in
+              clean) how="普通合并，无冲突" ;;
+              theirs) how="有冲突，冲突处取上游" ;;
+              theirs+delete) how="有冲突，冲突处取上游，本仓库删掉的文件保持删除" ;;
+              *) how="$mode" ;;
+            esac
+            echo "- 方式：$how"
             echo "- 落地提交：\`$(git rev-parse --short "$after")\`，改动 $(wc -l < /tmp/changed.txt) 个文件"
             if [ "${#restored[@]}" -gt 0 ]; then
               echo ""
