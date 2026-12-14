@@ -80,7 +80,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 | 机型 | 代号 | 测试的系统版本 |
 | --- | --- | --- |
-| Samsung Galaxy SM-SN971N | `d1xks` | OS4.0.4.0.XPACNXM（Android 17） |
+| Samsung Galaxy SM-N971N | `d1xks` | OS4.0.4.0.XPACNXM（Android 17） |
 
 ## 安装 Skyward
 
