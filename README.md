@@ -14,14 +14,6 @@ Skyward is a recovery written in Rust, from scratch.
 
 ## Features
 
-### Dual boot
-
-![One phone holds two systems](slides/en/out/01-dual-boot.png)
-
-![A switch rewrites only two partitions](slides/en/out/02-dual-boot-partitions.png)
-
-How a second system is packaged and started is in
-[How dual boot works](#how-dual-boot-works).
 
 ### Decryption
 
@@ -108,10 +100,7 @@ waits to be merged, super and the logical partitions in it are not flashed.
 
 | Device | Codename | Tested system version |
 | --- | --- | --- |
-| Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
-| Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
-| REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
-| Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
+| Samsung SM-N971N 5G | `d1xks` | OS4.0.4.0.XPACNXM (Android 17) |
 
 ### 🚧 Under construction
 
