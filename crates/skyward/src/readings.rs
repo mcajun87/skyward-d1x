@@ -54,7 +54,10 @@ impl Readings {
                     let reading = if !at_once && ticks.is_multiple_of(ALL_EVERY) {
                         Reading::All(Box::new(skyward_info::collect(&cfg)), at)
                     } else {
-                        Reading::Battery(skyward_info::battery_now(), at)
+                        // The capacity the configuration names is put in as
+                        // each reading is taken: the gauge alone knows the
+                        // cell it was calibrated for, not the one in it.
+                        Reading::Battery(skyward_info::battery_now().map(|b| skyward_info::rated(&cfg, b)), at)
                     };
                     if !tell.tell(reading) {
                         return;

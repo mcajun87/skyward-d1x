@@ -565,8 +565,10 @@ fn about_cards(cx: &Ctx, c: &mut Canvas) -> (Vec<Hit>, f32, f32) {
     if let Some(ram) = i.ram_kib {
         specs.push((l.pick(texts::specs::RAM), fmt::ram(ram)));
     }
-    if let Some(design) = i.battery.as_ref().and_then(|b| b.design) {
-        specs.push((l.pick(texts::specs::BATTERY_CAPACITY), fmt::mah(design)));
+    // The cell in the phone, where the configuration names one: the gauge
+    // reads the cell it was calibrated for, which is not always the same.
+    if let Some(capacity) = i.battery.as_ref().and_then(|b| b.rated.or(b.design)) {
+        specs.push((l.pick(texts::specs::BATTERY_CAPACITY), fmt::mah(capacity)));
     }
     if let Some(d) = i.screen {
         specs.push((l.pick(texts::specs::SCREEN_SIZE), fmt::inches(d)));
@@ -590,8 +592,8 @@ pub fn specs(cx: &Ctx) -> Frame {
     let top = t.m.dp(188.0);
 
     let mut grid = vec![Spec { icon: Outline::Phone, label: l.pick(texts::specs::MODEL), value: fmt::model_lines(&i.model) }];
-    if let Some(design) = i.battery.as_ref().and_then(|b| b.design) {
-        grid.push(Spec { icon: Outline::Battery, label: l.pick(texts::specs::BATTERY_CAPACITY), value: fmt::mah(design) });
+    if let Some(capacity) = i.battery.as_ref().and_then(|b| b.rated.or(b.design)) {
+        grid.push(Spec { icon: Outline::Battery, label: l.pick(texts::specs::BATTERY_CAPACITY), value: fmt::mah(capacity) });
     }
     let cpu = match (soc(l, i), i.cpu.as_ref().map(|cpu| fmt::cpu(l, cpu))) {
         (Some(soc), Some(cpu)) => Some(format!("{soc}\n{cpu}")),

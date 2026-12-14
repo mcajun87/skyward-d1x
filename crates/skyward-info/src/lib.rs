@@ -304,12 +304,7 @@ pub fn collect(cfg: &DeviceConfig) -> Result<DeviceInfo> {
 /// who reads it oftener than the rest, or who goes on without it where it
 /// cannot be read, as the pages do when they come up.
 pub fn collect_with(cfg: &DeviceConfig, battery: Option<Battery>) -> Result<DeviceInfo> {
-    let mut battery = battery;
-    if let Some(mah) = cfg.battery.capacity_mah
-        && let Some(b) = battery.as_mut()
-    {
-        b.rated = Some(u64::from(mah) * 1000);
-    }
+    let battery = rated(cfg, battery);
     let d = &cfg.display;
     let unlocked = match skyward_block::boot_param("androidboot.vbmeta.device_state")?.as_deref() {
         None => None,
@@ -564,6 +559,20 @@ fn is_mountpoint(path: &Path) -> Result<bool> {
 }
 
 /// The battery as it is now.
+/// The battery with the capacity the configuration names put in, since a
+/// gauge keeps reading the cell it was calibrated for after that cell is
+/// replaced. Every reading of the battery goes through here, so the one
+/// shown stays the configured one as the reading is taken again.
+pub fn rated(cfg: &DeviceConfig, battery: Option<Battery>) -> Option<Battery> {
+    let mut battery = battery;
+    if let Some(mah) = cfg.battery.capacity_mah
+        && let Some(b) = battery.as_mut()
+    {
+        b.rated = Some(u64::from(mah) * 1000);
+    }
+    battery
+}
+
 pub fn battery_now() -> Result<Option<Battery>> {
     battery(Path::new(POWER_SUPPLY))
 }
