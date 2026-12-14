@@ -127,7 +127,7 @@ fn with_metadata<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     if mount::is_mount_point(at)? {
         return work();
     }
-    mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), at)?;
+    mount::mount_ro(&Path::new(skyward_block::BY_NAME).join(skyward_block::metadata_partition()), at)?;
     let done = work();
     mount::umount(at)?;
     done

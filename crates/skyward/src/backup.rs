@@ -36,8 +36,22 @@ const DATA_KEY: &str = "/data/unencrypted/ref";
 const ENTRY_BYTES: u64 = 2048;
 
 /// The slot's partitions that start the phone and check what it starts, in
-/// the order a backup takes them: those the phone has.
-const BOOT: [&str; 8] = ["boot", "init_boot", "vendor_boot", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor", "recovery"];
+/// the order a backup takes them: those the phone has. Exynos phones keep the
+/// device trees and the bootloader's own parameters in `dtb` and `param`
+/// rather than in `dtbo` alone, and a phone without one of these has none
+/// listed for it.
+const BOOT: [&str; 10] = [
+    "boot",
+    "init_boot",
+    "vendor_boot",
+    "dtb",
+    "dtbo",
+    "vbmeta",
+    "vbmeta_system",
+    "vbmeta_vendor",
+    "recovery",
+    "param",
+];
 
 /// The order a restore writes the parts in: what starts the phone and what
 /// it starts, then the baseband's, then the files of the data partition

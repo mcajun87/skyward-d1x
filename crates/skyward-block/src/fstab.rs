@@ -4,8 +4,17 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Where the phone's own partitions keep the table.
+/// Where the phone's own partitions keep the table. Qualcomm's phones name it
+/// after the vendor they were built for; Samsung's name it after the chip, so
+/// the chip the phone boots as says which of its names to look for.
 pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
+
+/// The directories a phone keeps its table in.
+const FOLDERS: [&str; 2] = ["/vendor/etc", "/odm/etc"];
+
+/// The names a table is kept under besides the two above: the chip's, as the
+/// bootloader names it, and the ones the Exynos phones in this tree use.
+const CHIP_NAMES: [&str; 3] = ["exynos9820", "exynos9825", "exynos990"];
 
 /// One filesystem the phone knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,11 +60,30 @@ pub fn entries(text: &str) -> Vec<Entry> {
     out
 }
 
+/// The paths the phone's table may be kept at, in the order they are read:
+/// the two Qualcomm's phones use, then the one named after the chip the
+/// bootloader says the phone boots as, then the Exynos ones this tree knows.
+fn files() -> Vec<String> {
+    let mut out: Vec<String> = FILES.iter().map(|file| file.to_string()).collect();
+    let mut names: Vec<String> = match crate::boot_param("hardware") {
+        Ok(Some(hardware)) if !hardware.is_empty() => vec![hardware],
+        _ => Vec::new(),
+    };
+    names.extend(CHIP_NAMES.iter().map(|name| name.to_string()));
+    names.dedup();
+    for folder in FOLDERS {
+        for name in &names {
+            out.push(format!("{folder}/fstab.{name}"));
+        }
+    }
+    out
+}
+
 /// Every entry of the phone's own table, read from wherever the table is.
 fn table() -> Result<Vec<Entry>> {
     let mut out = Vec::new();
-    for file in FILES {
-        let text = match std::fs::read_to_string(file) {
+    for file in files() {
+        let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e).with_context(|| format!("read {file}")),

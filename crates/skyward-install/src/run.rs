@@ -654,7 +654,10 @@ fn reflash(ctx: &Context, kept: &Kept, next: Result<Slot>) {
 fn remount_metadata() -> Result<()> {
     let metadata = Path::new(METADATA);
     if !skyward_block::mount::is_mount_point(metadata)? {
-        skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), metadata)?;
+        skyward_block::mount::mount_ro(
+            &Path::new(skyward_block::BY_NAME).join(skyward_block::metadata_partition()),
+            metadata,
+        )?;
     }
     Ok(())
 }

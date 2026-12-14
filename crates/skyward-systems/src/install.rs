@@ -139,7 +139,7 @@ mod sys {
     pub fn metadata() -> Result<()> {
         let at = Path::new(METADATA);
         if !skyward_block::mount::is_mount_point(at)? {
-            skyward_block::mount::mount_ro(&by_name().join("metadata"), at)?;
+            skyward_block::mount::mount_ro(&by_name().join(skyward_block::metadata_partition()), at)?;
         }
         Ok(())
     }

@@ -114,7 +114,7 @@ fn ensure_no_snapshot() -> Result<()> {
 pub fn mount_partitions(slot: Slot) -> Result<Mounts> {
     let metadata = Path::new(METADATA);
     if !mount::is_mount_point(metadata)? {
-        mount::mount_ro(&Path::new(BY_NAME).join("metadata"), metadata)?;
+        mount::mount_ro(&Path::new(BY_NAME).join(skyward_block::metadata_partition()), metadata)?;
     }
     let super_dev = super_device();
     let md = skyward_lp::read(&super_dev, slot.number())?;
@@ -500,7 +500,7 @@ pub fn unmount_partitions(slot: Slot) -> Result<()> {
         unmap(&p.name, &mount_point(base(p, slot)))?;
     }
     let metadata = Path::new(METADATA);
-    let metadata_dev = devnum(Path::new(BY_NAME).join("metadata"))?;
+    let metadata_dev = devnum(Path::new(BY_NAME).join(skyward_block::metadata_partition()))?;
     if mount::visible(metadata)?.is_some_and(|v| v.device == metadata_dev) {
         mount::umount(metadata)?;
     }

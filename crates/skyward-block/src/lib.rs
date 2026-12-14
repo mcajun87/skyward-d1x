@@ -16,6 +16,23 @@ pub mod usb;
 
 pub const BY_NAME: &str = "/dev/block/by-name";
 
+/// The partition that keeps /metadata. Most phones name it `metadata`;
+/// Samsung's keep it in the region the OMR file system was given and name it
+/// `omr`, with no `metadata` node at all, so the name cannot be written down
+/// once for every phone. The node that is there decides, and `metadata` is
+/// what a phone with neither is taken to have.
+pub fn metadata_partition() -> &'static str {
+    use std::sync::OnceLock;
+    static NAME: OnceLock<&'static str> = OnceLock::new();
+    NAME.get_or_init(|| {
+        const CANDIDATES: [&str; 2] = ["metadata", "omr"];
+        CANDIDATES
+            .into_iter()
+            .find(|name| Path::new(BY_NAME).join(name).exists())
+            .unwrap_or(CANDIDATES[0])
+    })
+}
+
 /// A bootloader parameter such as `androidboot.slot_suffix`, from bootconfig
 /// or, on kernels without it, the command line. Root tools can rewrite the
 /// matching `ro.boot.*` properties; these files come from the kernel.
