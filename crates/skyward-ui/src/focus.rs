@@ -1,5 +1,6 @@
 use crate::app::{Action, Frame, Screen};
 use crate::editor::EditPart;
+use crate::term::TermPart;
 use crate::geom::Rect;
 use crate::theme::Theme;
 use crate::widgets;
@@ -60,7 +61,7 @@ pub fn spots(t: &Theme, frame: &Frame) -> Vec<Spot> {
         return out;
     }
     let mut buttons: Vec<Spot> =
-        frame.buttons().map(|(place, _, action)| Spot { stop: Stop::Button(action), group: Group::Fixed, rect: widgets::button_rect(t, place) }).collect();
+        frame.answering().map(|(place, action)| Spot { stop: Stop::Button(action), group: Group::Fixed, rect: widgets::button_rect(t, place) }).collect();
     buttons.reverse();
     out.extend(buttons);
     let across = |a: &Spot, b: &Spot| a.rect.x.total_cmp(&b.rect.x);
@@ -76,7 +77,7 @@ pub fn spots(t: &Theme, frame: &Frame) -> Vec<Spot> {
     let mut page: Vec<Spot> = frame
         .hits
         .iter()
-        .filter(|h| !matches!(h.action, Action::Pattern | Action::CloseChoices | Action::Edit(EditPart::Handle(_) | EditPart::Thumb)))
+        .filter(|h| !matches!(h.action, Action::Pattern | Action::CloseChoices | Action::Edit(EditPart::Handle(_) | EditPart::Grip | EditPart::Thumb) | Action::Term(TermPart::Handle(_) | TermPart::Thumb)))
         .map(|h| Spot { stop: Stop::Hit(h.action), group: Group::Page, rect: h.rect })
         .collect();
     if let Some((cx, cy, span)) = frame.pattern {
@@ -135,7 +136,7 @@ pub fn lit(t: &Theme, stop: Stop, r: Rect, keypad: bool) -> (Rect, f32) {
         }
         Stop::Hit(Action::Type(_)) if keypad => (r, r.w.min(r.h) / 2.0),
         Stop::Hit(Action::Type(_)) => (r, m.dp(widgets::KEY_RADIUS_DP)),
-        Stop::Hit(Action::TermKey(_)) => (r, m.dp(crate::term::KEY_RADIUS_DP)),
+        Stop::Hit(Action::Term(_)) => (r, m.dp(crate::term::KEY_RADIUS_DP)),
         Stop::Hit(Action::Edit(_)) => (r, m.dp(crate::editor::KEY_RADIUS_DP)),
         // The swipe and slider tracks and the buttons are tinted already,
         // and lit as a halo round them.
@@ -175,6 +176,7 @@ const HALO_DP: f32 = 6.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::BarButton;
     use crate::app::{Dock, Hit, Menu, Pinned, Rows};
     use crate::canvas::Canvas;
     use crate::widgets::Cap;
@@ -216,16 +218,20 @@ mod tests {
         frame.back = false;
         assert_eq!(spots(&t, &frame)[0].stop, Stop::Hit(Action::OpenAncestor(0)), "a page without the `<` starts at its strip");
         frame.back = true;
-        frame.button = Some((widgets::Glyph::Terminal, Action::TerminalHere));
+        frame.buttons.push(BarButton::new(widgets::Glyph::Terminal, Action::TerminalHere));
         let order: Vec<(Stop, Group)> = spots(&t, &frame).iter().take(3).map(|s| (s.stop, s.group)).collect();
         assert_eq!(order, [
             (Stop::Back, Group::Fixed),
             (Stop::Button(Action::TerminalHere), Group::Fixed),
             (Stop::Hit(Action::OpenAncestor(0)), Group::Strip),
         ], "the bar's round button comes after the `<`");
-        frame.second = Some((widgets::Glyph::More, Action::OpenFolderMenu));
+        frame.buttons.push(BarButton::new(widgets::Glyph::More, Action::OpenFolderMenu));
         let order: Vec<Stop> = spots(&t, &frame).iter().take(3).map(|s| s.stop).collect();
         assert_eq!(order, [Stop::Back, Stop::Button(Action::OpenFolderMenu), Stop::Button(Action::TerminalHere)], "two of them from left to right");
+        frame.buttons[1].idle = true;
+        let order: Vec<Stop> = spots(&t, &frame).iter().take(2).map(|s| s.stop).collect();
+        assert_eq!(order, [Stop::Back, Stop::Button(Action::TerminalHere)], "one with nothing to do is passed over");
+        frame.buttons[1].idle = false;
         let choice = |y: f32, action: Action| Hit { rect: Rect::new(900.0, y, 500.0, 150.0), action };
         frame.menu = Some(Menu { canvas: Canvas::new(1, 1), at: (0, 0), hits: vec![choice(400.0, Action::TickEntries), choice(550.0, Action::NewFolder)] });
         let order: Vec<(Stop, Group)> = spots(&t, &frame).iter().map(|s| (s.stop, s.group)).collect();

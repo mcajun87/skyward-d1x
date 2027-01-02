@@ -18,6 +18,8 @@ mod haptics;
 #[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
+mod inspect;
+#[cfg(target_os = "android")]
 mod keys;
 #[cfg(target_os = "android")]
 mod merge;
@@ -226,15 +228,33 @@ enum Cmd {
     },
 }
 
+/// Whether the binary was started by init as the recovery service rather
+/// than as a CLI invocation (such as `/system/bin/recovery weaver` or
+/// `/system/bin/recovery --help`). Stock init scripts invoke `recovery`
+/// either with no arguments or with a recovery flag such as
+/// `--wipe_data_skip_preinstall`.
+fn starts_as_recovery(name: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> bool {
+    if name != "recovery" {
+        return false;
+    }
+    match args.first().and_then(|arg| arg.to_str()) {
+        None => true,
+        Some("-h" | "--help" | "-V" | "--version") => false,
+        Some(arg) => arg.starts_with("--"),
+    }
+}
+
 fn main() -> Result<()> {
-    // init starts the recovery service by path with no arguments.
+    // init starts the recovery service by path with no arguments (or a stock
+    // recovery flag); subcommands such as `/system/bin/recovery weaver` run
+    // through the CLI instead of starting a second recovery service.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
-    if name == "recovery" {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if starts_as_recovery(name, &args) {
         return recovery();
     }
     // Install scripts run the commands linked to this binary by their names.
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if let Some(code) = skyward_install::commands::run(name, &args) {
         std::process::exit(code);
     }
@@ -459,7 +479,7 @@ fn main() -> Result<()> {
             }
             let kept = settings::read()?;
             skyward_sys::usb::set_adb(kept.adb());
-            ui::run(&cfg, &programs, &font, &mono, kept, bcb::Request::default(), start, dump.as_deref())
+            ui::run(&cfg, &programs, &font, &mono, kept, None, bcb::Request::default(), start, dump.as_deref())
         }
     }
 }
@@ -765,9 +785,9 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
 }
 
 /// The recovery service. Its own folder is made and its log kept there from
-/// the start. The settings kept are read next, for whether adb is on, and
-/// where it is adb comes up before anything else, so a failure later on
-/// can be inspected; file transfer joins the port once the screen starts.
+/// the start. The settings kept are read next, for whether adb and file
+/// transfer are on, and the port comes up with them before anything else,
+/// so a failure later on can be inspected.
 /// Then the boot request in misc is read. A request whose work
 /// goes on stays in misc until the work is done; any other is cleared at
 /// once, so that any reboot from here boots the system. Failures go to the
@@ -789,14 +809,36 @@ fn recovery() -> Result<()> {
         let kept = settings::read()?;
         #[cfg(target_os = "android")]
         skyward_sys::usb::set_adb(kept.adb());
+        let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG));
+        // File transfer is in the port from the start: to take it on later
+        // the port lets the computer go, and a Mac that asks whether to let
+        // the phone connect takes its question back with it. A recovery
+        // that runs again may have failed on its way up, and brings up adb
+        // alone and at once, which stays in the port through another
+        // failure.
+        #[cfg(target_os = "android")]
+        let transfer = match &cfg {
+            Ok(cfg) if kept.file_transfer() && !skyward_sys::runs_again() => match ui::Transfer::at_start(cfg) {
+                Ok(transfer) => Some(transfer),
+                Err(e) => {
+                    skyward_sys::kmsg(&format!("the port comes up without file transfer: {e:#}"))?;
+                    None
+                }
+            },
+            _ => None,
+        };
         let rest = skyward_sys::usb::resting();
         // A recovery that ended with a function of its own in the port took
         // the port with it; going through "none" takes that function off.
         if skyward_sys::prop("sys.usb.state").is_some_and(|s| s != rest) {
             skyward_sys::usb::set("none", std::time::Duration::from_secs(5))?;
         }
-        if rest != "none" {
-            skyward_sys::set_prop("sys.usb.config", rest)?;
+        if skyward_sys::runs_again() {
+            if rest != "none" {
+                skyward_sys::set_prop("sys.usb.config", rest)?;
+            }
+        } else if let Err(e) = skyward_sys::usb::rest_when_powered() {
+            skyward_sys::kmsg(&format!("the port was not held back: {e:#}"))?;
         }
         let misc = bcb::misc();
         let message = bcb::read(&misc)?;
@@ -804,7 +846,7 @@ fn recovery() -> Result<()> {
         if !request.work.lasts() {
             bcb::clear(&misc)?;
         }
-        let cfg = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG))?;
+        let cfg = cfg?;
         skyward_sys::kmsg(&format!(
             "{} {} recovery up, misc command {:?} args {:?}, asking for {:?}",
             cfg.device.codename,
@@ -863,7 +905,7 @@ fn recovery() -> Result<()> {
                 programs.extend(prepare(&cfg, booted_slot()?)?);
             }
             let root = Path::new("/");
-            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, Screen::Home, None)
+            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, transfer, request, Screen::Home, None)
         }
         #[cfg(not(target_os = "android"))]
         {
@@ -1057,4 +1099,28 @@ fn modules(source: &str) -> Result<()> {
         println!("  {m}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starts_as_recovery;
+    use std::ffi::{OsStr, OsString};
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn recovery_runs_as_service_only_for_init_invocations() {
+        assert!(starts_as_recovery(OsStr::new("recovery"), &os(&[])));
+        assert!(starts_as_recovery(OsStr::new("recovery"), &os(&["--wipe_data_skip_preinstall"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["weaver"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["info", "--config", "/skyward/device.toml"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["--help"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["-h"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["--version"])));
+        assert!(!starts_as_recovery(OsStr::new("recovery"), &os(&["-V"])));
+        assert!(!starts_as_recovery(OsStr::new("skyward"), &os(&[])));
+        assert!(!starts_as_recovery(OsStr::new("7za"), &os(&[])));
+    }
 }

@@ -6,6 +6,7 @@ use crate::geom::Rect;
 use crate::icons::{self, Icon};
 use crate::lang::Lang;
 use crate::line::{self, Line};
+use crate::select;
 use crate::sprite::Sprite;
 use crate::texts;
 use crate::theme::Theme;
@@ -1210,12 +1211,12 @@ pub fn back_held(c: &mut Canvas, t: &Theme) {
 pub enum Glyph {
     /// A prompt and a cursor: a terminal.
     Terminal,
-    /// A tick: keep what was done.
-    Done,
     /// Three dots, one under another: more that can be done here.
     More,
     /// Two ticks, one behind the other: tick every entry listed.
     TickAll,
+    /// A drawing, as a key over the keyboard shows one.
+    Drawn(select::Icon),
 }
 
 /// How far the round buttons at the right end of the bar stand apart, in
@@ -1257,6 +1258,9 @@ pub fn button_glyph(c: &mut Canvas, t: &Theme, place: usize, glyph: Glyph, color
 const MORE_DOT: f32 = 1.7;
 const MORE_PITCH: f32 = 6.5;
 
+/// How much larger than on a key over the keyboard a drawing is in the bar.
+const ICON_GROWN: f32 = 1.15;
+
 /// The glyph moved by (`dx`, `dy`), its ink spanning the same box about
 /// the disc's centre either way.
 fn glyph_at(c: &mut Canvas, t: &Theme, place: usize, glyph: Glyph, dx: f32, dy: f32, color: Rgba) {
@@ -1267,12 +1271,15 @@ fn glyph_at(c: &mut Canvas, t: &Theme, place: usize, glyph: Glyph, dx: f32, dy: 
     // the disc's centre.
     let strokes: &[[f32; 4]] = match glyph {
         Glyph::Terminal => &[[-8.0, -6.0, -2.0, 0.0], [-2.0, 0.0, -8.0, 6.0], [1.0, 6.0, 8.0, 6.0]],
-        Glyph::Done => &[[-8.0, 0.0, -2.5, 5.5], [-2.5, 5.5, 8.0, -5.5]],
         Glyph::TickAll => &[[-9.5, 0.25, -5.0, 4.75], [-5.0, 4.75, 3.5, -4.75], [0.5, 4.25, 1.0, 4.75], [1.0, 4.75, 9.5, -4.75]],
         Glyph::More => {
             for dy in [-MORE_PITCH, 0.0, MORE_PITCH] {
                 c.fill_circle(cx, cy + m.dp(dy), m.dp(MORE_DOT), color);
             }
+            &[]
+        }
+        Glyph::Drawn(icon) => {
+            select::draw_icon_at(c, t, icon, (cx, cy), ICON_GROWN, sw, color);
             &[]
         }
     };
@@ -1691,15 +1698,25 @@ fn title_pitch(t: &Theme) -> f32 {
     t.m.row_title_px * t.m.sub_pitch / t.m.sub_px
 }
 
-/// A title, caption or value on the lines it takes in `max_w`. One with a
-/// word wider than that, as a file's name is, stays on one line, which
-/// ends where its room does.
+/// A caption or value on the lines it takes in `max_w`. One with a word
+/// wider than that stays on one line, which ends where its room does.
 fn fitted(c: &Canvas, face: &Face, text: &str, px: f32, max_w: f32) -> Vec<String> {
     let fits = |text: &str| c.text_width(face, text, px) <= max_w;
     if fits(text) || !text.split(|ch: char| !in_word(ch)).all(fits) {
         return vec![text.to_string()];
     }
     wrap(c, face, text, px, max_w)
+}
+
+/// A row's title on the lines it takes in `max_w`. One with a word wider
+/// than that is a name, and set as the file manager sets a file's, so that
+/// two that start alike are told apart by how they end.
+fn titled(c: &Canvas, face: &Face, text: &str, px: f32, max_w: f32) -> Vec<String> {
+    if text.split(|ch: char| !in_word(ch)).all(|word| c.text_width(face, word, px) <= max_w) {
+        fitted(c, face, text, px, max_w)
+    } else {
+        crate::files::name_lines(face, px, text, max_w)
+    }
 }
 
 fn layout(c: &Canvas, t: &Theme, f: &Fonts, r: &Row) -> Layout {
@@ -1755,7 +1772,7 @@ fn layout(c: &Canvas, t: &Theme, f: &Fonts, r: &Row) -> Layout {
         _ => (Vec::new(), 0.0, None),
     };
     let text_max = card_w - text_x - (end + value_w);
-    let title_lines = if one_line { vec![r.title.to_string()] } else { fitted(c, &f.heading, r.title, m.row_title_px, text_max) };
+    let title_lines = if one_line { vec![r.title.to_string()] } else { titled(c, &f.heading, r.title, m.row_title_px, text_max) };
     let sub_lines = r.sub.map(|s| wrap(c, &f.body, s, m.sub_px, text_max)).unwrap_or_default();
     let mut lay = Layout { text_x, text_max, title_lines, value_lines, value_w, value_max, sub_lines, h: 0.0 };
     lay.h = if lay.title_lines.len() == 1 && lay.sub_lines.is_empty() {
@@ -1921,32 +1938,73 @@ const CHOICES_SHADOW: f32 = 10.7;
 pub fn choices(c: &mut Canvas, t: &Theme, f: &Fonts, row: Rect, names: &[&str], chosen: Option<usize>, held: Option<usize>) -> Vec<Rect> {
     let m = &t.m;
     let w = m.dp(CHOICES_W);
-    let (x, y) = (row.x + row.w - m.dp(CHOICES_RIGHT) - w, row.y + m.dp(CHOICES_DROP));
-    choice_card(c, t, f, Rect::new(x, y, w, choices_height(t, names.len())), names, chosen, held)
+    // A list too long to open there opens as much higher as it takes.
+    let lowest = m.h as f32 - m.margin - choices_height(t, names.len());
+    let (x, y) = (row.x + row.w - m.dp(CHOICES_RIGHT) - w, (row.y + m.dp(CHOICES_DROP)).min(lowest));
+    let choices: Vec<Choice> = names.iter().enumerate().map(|(i, name)| if chosen == Some(i) { Choice::new(name).mark(Mark::Tick) } else { Choice::new(name) }).collect();
+    choice_card(c, t, f, Rect::new(x, y, w, choices_height(t, names.len())), &choices, held)
 }
 
 // A list open under a round button of the bar, in dp: how far under the
 // button's disc it opens, and the narrowest it is.
 const MENU_DROP: f32 = 6.0;
 const MENU_MIN_W: f32 = 168.0;
+/// Room beside its words for a choice's mark.
+const MARK_ROOM: f32 = 32.0;
+
+/// A choice of a list open over a page.
+#[derive(Clone, Copy)]
+pub struct Choice<'a> {
+    name: &'a str,
+    mark: Option<Mark>,
+    /// A hairline parts it from the choices before it, which are of
+    /// another kind.
+    apart: bool,
+}
+
+/// What says that a choice is the one taken, at the end of its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Tick,
+    /// An arrow the way what it orders goes: up from the first, or down
+    /// from the last.
+    Up,
+    Down,
+}
+
+impl<'a> Choice<'a> {
+    pub fn new(name: &'a str) -> Choice<'a> {
+        Choice { name, mark: None, apart: false }
+    }
+    pub fn mark(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+    pub fn apart(mut self) -> Self {
+        self.apart = true;
+        self
+    }
+}
 
 /// A list of what can be done, open under the bar's round button at
 /// `place` as the stock one opens from a bar's button: a card as wide as
-/// its longest words take, its right edge at the page's margin, the choice
+/// its longest words take, and a mark beside them where one of its choices
+/// has one, its right edge at the page's margin, the choice
 /// `held` darkened while a finger holds it. Returns the card and its shadow
 /// on a canvas see-through round them, where that canvas's top-left corner
 /// goes on screen, and each choice's rect there.
-pub fn button_menu(t: &Theme, f: &Fonts, place: usize, names: &[&str], held: Option<usize>) -> (Canvas, (i32, i32), Vec<Rect>) {
+pub fn button_menu(t: &Theme, f: &Fonts, place: usize, choices: &[Choice], held: Option<usize>) -> (Canvas, (i32, i32), Vec<Rect>) {
     let m = &t.m;
     let (_, cy, r) = button_disc(t, place);
     let measure = Canvas::new(0, 0);
-    let widest = names.iter().map(|name| measure.text_width(&f.heading, name, m.dp(CHOICE_PX))).fold(0.0, f32::max);
-    let w = (widest + m.dp(CHOICE_TEXT_X) * 2.0).max(m.dp(MENU_MIN_W)).min(m.w as f32 - m.margin * 2.0).ceil();
-    let h = choices_height(t, names.len()).round();
+    let widest = choices.iter().map(|choice| measure.text_width(&f.heading, choice.name, m.dp(CHOICE_PX))).fold(0.0, f32::max);
+    let mark = if choices.iter().any(|choice| choice.mark.is_some()) { m.dp(MARK_ROOM) } else { 0.0 };
+    let w = (widest + mark + m.dp(CHOICE_TEXT_X) * 2.0).max(m.dp(MENU_MIN_W)).min(m.w as f32 - m.margin * 2.0).ceil();
+    let h = choices_height(t, choices.len()).round();
     let (x, y) = ((m.w as f32 - m.margin - w).round(), (cy + r + m.dp(MENU_DROP)).round());
     let reach = (m.dp(CHOICES_SHADOW) * crate::canvas::SHADOW_REACH).ceil();
     let mut c = Canvas::new((w + reach * 2.0) as u32, (h + reach * 2.0) as u32);
-    let rects = choice_card(&mut c, t, f, Rect::new(reach, reach, w, h), names, None, held);
+    let rects = choice_card(&mut c, t, f, Rect::new(reach, reach, w, h), choices, held);
     let (x0, y0) = (x - reach, y - reach);
     (c, (x0 as i32, y0 as i32), rects.into_iter().map(|at| Rect::new(at.x + x0, at.y + y0, at.w, at.h)).collect())
 }
@@ -1957,13 +2015,13 @@ fn choices_height(t: &Theme, n: usize) -> f32 {
 }
 
 /// The card of a list of choices in `at`, lifted off what is under it by
-/// its shadow: its choices one under another, the one `chosen` in the
-/// accent with a tick, the one `held` darkened, and words too long for the
-/// card cut short. Returns each choice's rect.
-fn choice_card(c: &mut Canvas, t: &Theme, f: &Fonts, at: Rect, names: &[&str], chosen: Option<usize>, held: Option<usize>) -> Vec<Rect> {
+/// its shadow: its choices one under another, one with a mark in the
+/// accent, the one `held` darkened, and words too long for the card cut
+/// short. Returns each choice's rect.
+fn choice_card(c: &mut Canvas, t: &Theme, f: &Fonts, at: Rect, choices: &[Choice], held: Option<usize>) -> Vec<Rect> {
     let m = &t.m;
     let (Rect { x, y, w, h }, item, pad, r) = (at, m.dp(CHOICE_H), m.dp(CHOICES_PAD), m.dp(CHOICES_RADIUS));
-    let rects: Vec<Rect> = (0..names.len()).map(|i| Rect::new(x, y + pad + item * i as f32, w, item)).collect();
+    let rects: Vec<Rect> = (0..choices.len()).map(|i| Rect::new(x, y + pad + item * i as f32, w, item)).collect();
     c.shadow_round_rect(x, y, w, h, r, m.dp(CHOICES_SHADOW), t.pal.shadow);
     let (popup, darker) = (t.pal.popup, over(t.pal.row_press, t.pal.popup));
     let held = held.map(|i| rects[i]);
@@ -1971,12 +2029,18 @@ fn choice_card(c: &mut Canvas, t: &Theme, f: &Fonts, at: Rect, names: &[&str], c
         Some(b) if fy >= b.y && fy < b.y + b.h => darker,
         _ => popup,
     });
-    for (i, (name, at)) in names.iter().zip(&rects).enumerate() {
+    for (choice, at) in choices.iter().zip(&rects) {
         let cy = at.y + at.h / 2.0;
-        let ink = if chosen == Some(i) { t.pal.accent } else { t.pal.text };
-        c.text_vc(&f.heading, name, x + m.dp(CHOICE_TEXT_X), cy, m.dp(CHOICE_PX), ink, Some(w - m.dp(CHOICE_TEXT_X) * 2.0));
-        if chosen == Some(i) {
-            tick(c, t, x + w - m.dp(TICK_RIGHT), cy, t.pal.accent);
+        let ink = if choice.mark.is_some() { t.pal.accent } else { t.pal.text };
+        if choice.apart {
+            c.fill_rect(x + m.dp(CHOICE_TEXT_X), at.y, w - m.dp(CHOICE_TEXT_X) * 2.0, m.dp(0.67).round().max(1.0), darker);
+        }
+        c.text_vc(&f.heading, choice.name, x + m.dp(CHOICE_TEXT_X), cy, m.dp(CHOICE_PX), ink, Some(w - m.dp(CHOICE_TEXT_X) * 2.0));
+        let mx = x + w - m.dp(TICK_RIGHT);
+        match choice.mark {
+            Some(Mark::Tick) => tick(c, t, mx, cy, t.pal.accent),
+            Some(way) => order_arrow(c, t, mx, cy, way == Mark::Up, t.pal.accent),
+            None => {}
         }
     }
     rects
@@ -1990,6 +2054,18 @@ fn tick(c: &mut Canvas, t: &Theme, cx: f32, cy: f32, color: Rgba) {
     let sw = m.dp(TICK_STROKE);
     c.line(a.0, a.1, b.0, b.1, sw, color);
     c.line(b.0, b.1, z.0, z.1, sw, color);
+}
+
+/// The arrow beside the order chosen, up or down, its ink centred on
+/// (`cx`, `cy`).
+fn order_arrow(c: &mut Canvas, t: &Theme, cx: f32, cy: f32, up: bool, color: Rgba) {
+    let m = &t.m;
+    let way = if up { -1.0 } else { 1.0 };
+    let (sw, tip, tail) = (m.dp(TICK_STROKE), cy + m.dp(5.6) * way, cy - m.dp(5.6) * way);
+    c.line(cx, tail, cx, tip, sw, color);
+    for side in [-1.0, 1.0] {
+        c.line(cx, tip, cx + m.dp(4.2) * side, tip - m.dp(4.4) * way, sw, color);
+    }
 }
 
 /// The round button at the end of a WLAN network's row `row`, which opens
@@ -2256,24 +2332,36 @@ pub fn progress_bar(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, value: f3
     c.fill_round_rect(x, y, (w * value.clamp(0.0, 1.0)).max(h), h, h / 2.0, t.pal.accent);
 }
 
-/// A card for a long job: what is under way, a line on where it stands,
-/// and a bar when the share done is known. Returns the card's bottom.
+/// A card for a long job: what is under way, on two lines where one does
+/// not hold it and with its middle left out where two do not, where it
+/// stands, and a bar when the share done is known. Returns the card's
+/// bottom.
 pub fn progress_card(c: &mut Canvas, t: &Theme, f: &Fonts, top: f32, title: &str, detail: &str, done: Option<f32>) -> f32 {
     let m = &t.m;
     let (card_x, right) = (m.margin, m.w as f32 - m.margin);
     let x = card_x + m.inner;
     let width = right - m.inner - x;
     let (ink_top, _) = f.heading.ink(m.row_title_px);
-    let title_base = top + m.dp(23.5) - ink_top;
-    let detail_base = title_base + m.dp(20.2);
-    let bar_top = detail_base + m.dp(18.0);
+    let titles = crate::files::name_lines(&f.heading, m.row_title_px, title, width);
+    let details = wrap(c, &f.body, detail, m.sub_px, width);
+    let below = |lines: &[String], pitch: f32| pitch * lines.len().saturating_sub(1) as f32;
+    let (title_pitch, title_base) = (m.dp(22.0), top + m.dp(23.5) - ink_top);
+    let detail_base = title_base + below(&titles, title_pitch) + m.dp(20.2);
+    // With nothing to say of where it stands, the bar comes up in its
+    // place.
+    let last = if detail.is_empty() { title_base + below(&titles, title_pitch) } else { detail_base + below(&details, m.sub_pitch) };
+    let bar_top = last + m.dp(18.0);
     let bottom = match done {
         Some(_) => bar_top + m.dp(6.0) + m.dp(22.0),
-        None => detail_base + m.dp(24.0),
+        None => last + m.dp(24.0),
     };
     c.fill_round_rect(card_x, top, right - card_x, bottom - top, m.card_radius, t.pal.card);
-    c.text(&f.heading, title, x, title_base, m.row_title_px, t.pal.text, Some(width));
-    c.text(&f.body, detail, x, detail_base, m.sub_px, t.pal.subtitle, Some(width));
+    for (k, line) in titles.iter().enumerate() {
+        c.text(&f.heading, line, x, title_base + title_pitch * k as f32, m.row_title_px, t.pal.text, None);
+    }
+    for (k, line) in details.iter().enumerate() {
+        c.text(&f.body, line, x, detail_base + m.sub_pitch * k as f32, m.sub_px, t.pal.subtitle, None);
+    }
     if let Some(v) = done {
         progress_bar(c, t, x, bar_top, width, v);
     }
@@ -3057,15 +3145,14 @@ fn fitted_px(c: &Canvas, face: &Face, text: &str, most: f32, least: f32, room: f
     }
 }
 
-/// Which keys the on-screen keyboard shows.
+/// Which keys the on-screen keyboard shows under its digits, which are
+/// always there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
     Letters,
     /// Capitals, for the next letter typed.
     Shifted,
-    /// Digits and the common symbols.
-    Digits,
-    /// The rest of the ASCII symbols.
+    /// Every ASCII symbol.
     Symbols,
 }
 
@@ -3081,23 +3168,28 @@ pub enum Cap {
     Show(Layer),
 }
 
-/// The keys between the side keys of each row, per layer. Together the
-/// digit and symbol layers hold every printable ASCII character.
+/// The digits, along the top of the keyboard whatever it shows under them.
+const DIGITS: &str = "1234567890";
+
+/// The keys of the three rows under the digits, per layer, between the side
+/// keys of the last. The symbols, with those beside the space bar, are
+/// every one ASCII has.
 fn rows(layer: Layer) -> [&'static str; 3] {
     match layer {
         Layer::Letters | Layer::Shifted => ["qwertyuiop", "asdfghjkl", "zxcvbnm"],
-        Layer::Digits => ["1234567890", "-/:;()$&@\"", ".,?!'"],
-        Layer::Symbols => ["[]{}#%^*+=", "_\\|~<>`", ".,?!'"],
+        Layer::Symbols => ["-/:;()$&@\"", "[]{}#%^*+=", "_\\|~<>`'!"],
     }
 }
 
 const KEY_H_DP: f32 = 44.0;
+/// How tall the digits' keys are.
+const DIGIT_H_DP: f32 = 38.0;
 /// How round a key's corners are.
 pub const KEY_RADIUS_DP: f32 = 6.0;
 const KEY_GAP_X_DP: f32 = 5.5;
 /// How far in from a key's sides, in dp, the word on it stays.
 const KEY_WORD_INSET_DP: f32 = 8.0;
-const KEY_GAP_Y_DP: f32 = 11.0;
+const KEY_GAP_Y_DP: f32 = 9.0;
 const KEYBOARD_PAD_X_DP: f32 = 3.5;
 const KEYBOARD_TOP_DP: f32 = 9.0;
 /// Room under the last row for the gesture area of the screen's edge.
@@ -3106,14 +3198,14 @@ const KEYBOARD_BOTTOM_DP: f32 = 26.0;
 /// How tall the keyboard is on this theme's screen.
 pub fn keyboard_height(t: &Theme) -> f32 {
     let m = &t.m;
-    m.dp(KEYBOARD_TOP_DP + 4.0 * KEY_H_DP + 3.0 * KEY_GAP_Y_DP + KEYBOARD_BOTTOM_DP)
+    m.dp(KEYBOARD_TOP_DP + DIGIT_H_DP + 4.0 * (KEY_GAP_Y_DP + KEY_H_DP) + KEYBOARD_BOTTOM_DP)
 }
 
 /// The on-screen keyboard across the bottom of the screen, its top at
-/// `top`: four rows of keys in `layer`, those `pressed` drawn held down,
-/// and the return key saying what it does; its words in `l`. Returns where
-/// each key answers a touch, the gaps between keys shared out among their
-/// neighbours.
+/// `top`: the digits and under them four rows of keys in `layer`, those
+/// `pressed` drawn held down, and the return key saying what it does; its
+/// words in `l`. Returns where each key answers a touch, the gaps between
+/// keys shared out among their neighbours.
 #[allow(clippy::too_many_arguments)]
 pub fn keyboard(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, top: f32, layer: Layer, pressed: &[Cap], enter: &str) -> Vec<(Rect, Cap)> {
     let m = &t.m;
@@ -3129,49 +3221,55 @@ pub fn keyboard(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, top: f32, layer: 
     let (pad, gx, gy, kh) = (m.dp(KEYBOARD_PAD_X_DP), m.dp(KEY_GAP_X_DP), m.dp(KEY_GAP_Y_DP), m.dp(KEY_H_DP));
     let kw = (kb_w - pad * 2.0 - gx * 9.0) / 10.0;
     let side_w = kw * 1.35;
-    let row_top = |r: usize| top + m.dp(KEYBOARD_TOP_DP) + r as f32 * (kh + gy);
+    let digits_top = top + m.dp(KEYBOARD_TOP_DP);
+    let row_top = |r: usize| digits_top + m.dp(DIGIT_H_DP) + gy + r as f32 * (kh + gy);
     let mut keys: Vec<(Rect, Cap)> = Vec::new();
     let [first, second, third] = rows(layer);
     // Rows of plain keys are centred: the letters' second row sits half a
     // key in, as on any phone keyboard.
     let centred = |n: usize, width: f32| kb_x + (kb_w - (n as f32 * width + (n as f32 - 1.0) * gx)) / 2.0;
-    for (r, row) in [first, second].iter().enumerate() {
-        let n = row.chars().count();
-        let x0 = centred(n, kw);
+    for (row, y, h) in [(DIGITS, digits_top, m.dp(DIGIT_H_DP)), (first, row_top(0), kh), (second, row_top(1), kh)] {
+        let x0 = centred(row.chars().count(), kw);
         for (k, ch) in row.chars().enumerate() {
-            keys.push((Rect::new(x0 + k as f32 * (kw + gx), row_top(r), kw, kh), Cap::Char(ch)));
+            keys.push((Rect::new(x0 + k as f32 * (kw + gx), y, kw, h), Cap::Char(ch)));
         }
     }
-    let (left, right) = (kb_x + pad, kb_x + kb_w - pad - side_w);
-    let shift = match layer {
-        Layer::Letters | Layer::Shifted => Cap::Shift,
-        Layer::Digits => Cap::Show(Layer::Symbols),
-        Layer::Symbols => Cap::Show(Layer::Digits),
+    let (left, end) = (kb_x + pad, kb_x + kb_w - pad);
+    // The symbols' last row runs from the left edge, with no key for
+    // capitals before it, and leaves a key's width to erase with.
+    let (x0, mid_w, erase_w) = match layer {
+        Layer::Letters | Layer::Shifted => {
+            keys.push((Rect::new(left, row_top(2), side_w, kh), Cap::Shift));
+            let n = third.chars().count() as f32;
+            let room = kb_w - (pad + side_w + gx * 2.0) * 2.0;
+            let mid_w = ((room - (n - 1.0) * gx) / n).min(kw * 1.4);
+            (centred(third.chars().count(), mid_w), mid_w, side_w)
+        }
+        Layer::Symbols => (left, kw, kw),
     };
-    keys.push((Rect::new(left, row_top(2), side_w, kh), shift));
-    let n = third.chars().count();
-    let room = right - gx * 2.0 - (left + side_w + gx * 2.0);
-    let mid_w = ((room - (n as f32 - 1.0) * gx) / n as f32).min(kw * 1.4);
-    let x0 = centred(n, mid_w);
     for (k, ch) in third.chars().enumerate() {
         keys.push((Rect::new(x0 + k as f32 * (mid_w + gx), row_top(2), mid_w, kh), Cap::Char(ch)));
     }
-    keys.push((Rect::new(right, row_top(2), side_w, kh), Cap::Backspace));
+    keys.push((Rect::new(end - erase_w, row_top(2), erase_w, kh), Cap::Backspace));
     let switch = match layer {
-        Layer::Letters | Layer::Shifted => Cap::Show(Layer::Digits),
-        Layer::Digits | Layer::Symbols => Cap::Show(Layer::Letters),
+        Layer::Letters | Layer::Shifted => Cap::Show(Layer::Symbols),
+        Layer::Symbols => Cap::Show(Layer::Letters),
     };
     // The return key is as wide as its word takes, of the room the space
     // bar can spare it.
     let inset = m.dp(KEY_WORD_INSET_DP);
     let enter_w = (c.text_width(&f.heading, enter, m.sub_px) + inset * 2.0).clamp(kw * 2.2, kw * 3.6);
-    let space_x = left + side_w + gx + kw + gx;
-    let space_w = kb_x + kb_w - pad - enter_w - gx - kw - gx - space_x;
     keys.push((Rect::new(left, row_top(3), side_w, kh), switch));
-    keys.push((Rect::new(left + side_w + gx, row_top(3), kw, kh), Cap::Char(',')));
+    let mut space_x = left + side_w + gx;
+    let before: &[char] = if layer == Layer::Symbols { &[',', '?'] } else { &[','] };
+    for &ch in before {
+        keys.push((Rect::new(space_x, row_top(3), kw, kh), Cap::Char(ch)));
+        space_x += kw + gx;
+    }
+    let space_w = end - enter_w - gx - kw - gx - space_x;
     keys.push((Rect::new(space_x, row_top(3), space_w, kh), Cap::Space));
     keys.push((Rect::new(space_x + space_w + gx, row_top(3), kw, kh), Cap::Char('.')));
-    keys.push((Rect::new(kb_x + kb_w - pad - enter_w, row_top(3), enter_w, kh), Cap::Enter));
+    keys.push((Rect::new(end - enter_w, row_top(3), enter_w, kh), Cap::Enter));
 
     let radius = m.dp(KEY_RADIUS_DP);
     let glyph_px = m.dp(21.0);
@@ -3196,7 +3294,6 @@ pub fn keyboard(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, top: f32, layer: 
             }
             Cap::Space => c.text_center_in(&f.body, l.pick(texts::keyboard::SPACE), cx, cy, m.sub_px, ink, r.w - inset * 2.0),
             Cap::Enter => c.text_center_in(&f.heading, enter, cx, cy, m.sub_px, Rgba::rgb(255, 255, 255), r.w - inset * 2.0),
-            Cap::Show(Layer::Digits) => c.text_center(&f.heading, "123", cx, cy, m.sub_px, ink),
             Cap::Show(Layer::Symbols) => c.text_center(&f.heading, "#+=", cx, cy, m.sub_px, ink),
             Cap::Show(_) => c.text_center(&f.heading, "abc", cx, cy, m.sub_px, ink),
             Cap::Shift => {
@@ -3490,7 +3587,7 @@ mod tests {
         let t = Theme::light(1440, 3200, 3.5);
         let (back, button) = (back_rect(&t), button_rect(&t, 0));
         assert_eq!((button.x + button.w, button.y, button.w, button.h), (1440.0 - back.x, back.y, back.w, back.h));
-        for (place, glyph) in [(0, Glyph::Terminal), (0, Glyph::Done), (0, Glyph::TickAll), (1, Glyph::More)] {
+        for (place, glyph) in [(0, Glyph::Terminal), (0, Glyph::TickAll), (1, Glyph::More), (1, Glyph::Drawn(select::Icon::Save))] {
             let (cx, cy, r) = button_disc(&t, place);
             let disc = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
             let mut c = Canvas::new(1440, 400);
@@ -3763,7 +3860,7 @@ mod tests {
     }
 
     #[test]
-    fn a_title_too_long_for_its_row_goes_onto_more_lines_and_a_name_stays_on_one() {
+    fn a_title_too_long_for_its_row_goes_onto_more_lines_and_a_name_keeps_its_end() {
         let t = Theme::light(1200, 2608, 3.0);
         let f = crate::font::bundled();
         let c = Canvas::new(1, 1);
@@ -3777,13 +3874,36 @@ mod tests {
         assert!(long.h > t.m.row_h, "the row grows with its lines");
         let under = layout(&c, &t, &f, &Row::new(title).subtitle("Vom Telefon"));
         assert!(under.h > long.h, "and has the line under the title below them");
-        // A file's name is one word, and ends where the row does.
+        // A file's name is one word: it takes two lines, the middle left
+        // out, so that how it ends shows too.
         let name = "OTA_ishtar_OS3.0.305.0.WMACNXM_20260412_full_package_signed_for_recovery_install.zip";
         let file = layout(&c, &t, &f, &Row::new(name));
-        assert_eq!((file.title_lines.as_slice(), file.h), ([name.to_string()].as_slice(), t.m.row_h));
+        assert_eq!(file.title_lines.len(), 2, "{:?}", file.title_lines);
+        assert!(name.starts_with(&file.title_lines[0]) && file.title_lines[1].ends_with("_install.zip"), "{:?}", file.title_lines);
+        assert!(file.title_lines.iter().all(|line| width(line) <= file.text_max) && file.h > t.m.row_h);
         // A network's name stays beside its fan, whatever it is called.
         let network = layout(&c, &t, &f, &Row::new("The network of the house at the end of the long road").fan(2).trail(Trail::Network { locked: true }));
         assert_eq!(network.title_lines.len(), 1);
+    }
+
+    #[test]
+    fn a_job_s_card_grows_with_what_it_says_and_closes_up_without_it() {
+        let t = Theme::light(1200, 2608, 3.0);
+        let f = crate::font::bundled();
+        let card = |title: &str, detail: &str, done: Option<f32>| {
+            let mut c = Canvas::filled(1200, 2608, t.pal.bg);
+            progress_card(&mut c, &t, &f, 300.0, title, detail, done)
+        };
+        let one = card("Copying", "2.93 GB of 7.01 GB", Some(0.4));
+        let long = "Empties the data partition, apps, accounts, settings and internal storage included, and formats the metadata partition";
+        let lines = wrap(&Canvas::new(1, 1), &f.body, long, t.m.sub_px, 1200.0 - (t.m.margin + t.m.inner) * 2.0).len();
+        assert!(lines > 1);
+        assert!((card("Copying", long, Some(0.4)) - one - t.m.sub_pitch * (lines - 1) as f32).abs() < 0.01, "a line more for each it takes");
+        let name = "OTA_ishtar_OS3.0.305.0.WMACNXM_20260412_full_package_signed_for_recovery_install.zip";
+        assert!(card(name, "2.93 GB of 7.01 GB", Some(0.4)) > one, "a long name takes two lines");
+        assert_eq!(card(name, "", None), card(&name.repeat(3), "", None), "and never more");
+        assert!(card("Waiting for network", "", Some(0.0)) < one, "no empty line where there is nothing to say");
+        assert!(card("Waiting for network", "", None) < card("Wiping", "All data", None));
     }
 
     #[test]
@@ -3851,6 +3971,34 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_types_every_printable_ascii_character_each_from_one_key() {
+        let f = crate::font::bundled();
+        for (w, h, px) in [(1200, 2608, 3.25), (1440, 3200, 3.5), (2800, 1980, 2.25)] {
+            let t = Theme::light(w, h, px);
+            let mut c = Canvas::new(w, h);
+            let top = h as f32 - keyboard_height(&t);
+            let mut types: Vec<char> = vec![' '];
+            for layer in [Layer::Letters, Layer::Shifted, Layer::Symbols] {
+                let keys = keyboard(&mut c, &t, &f, Lang::Ru, top, layer, &[], "Расшифровать");
+                let typed: Vec<char> = keys.iter().filter_map(|(_, cap)| if let Cap::Char(ch) = cap { Some(*ch) } else { None }).collect();
+                assert_eq!(typed[..10].iter().collect::<String>(), DIGITS, "{layer:?} has the digits along its top");
+                assert_eq!(typed.iter().collect::<std::collections::BTreeSet<_>>().len(), typed.len(), "{layer:?} has no character twice");
+                types.extend(typed.iter().map(|ch| if layer == Layer::Shifted { ch.to_ascii_uppercase() } else { *ch }));
+                for (k, (a, cap)) in keys.iter().enumerate() {
+                    assert!(a.x >= 0.0 && a.x + a.w <= w as f32 && a.y >= top && a.y + a.h <= h as f32, "{cap:?} on the keyboard");
+                    let over = |b: &Rect| a.x + a.w > b.x + 0.5 && b.x + b.w > a.x + 0.5 && a.y + a.h > b.y + 0.5 && b.y + b.h > a.y + 0.5;
+                    let other = keys[k + 1..].iter().find(|(b, _)| over(b));
+                    assert!(other.is_none(), "{cap:?} and {other:?} answer the same touch in {layer:?}");
+                    assert!(a.w >= t.m.dp(30.0), "{cap:?} is wide enough for a finger");
+                }
+            }
+            for ch in ' '..='~' {
+                assert!(types.contains(&ch), "{ch:?} can be typed");
+            }
+        }
+    }
+
+    #[test]
     fn every_language_s_words_on_keys_and_sliders_stay_legible() {
         let t = Theme::light(1200, 2608, 3.0);
         let f = crate::font::bundled();
@@ -3862,7 +4010,9 @@ mod tests {
             let enters =
                 [texts::page::DECRYPT, texts::wlan::CONNECT, texts::common::DONE, texts::search::SEARCH, texts::keyboard::ENTER, texts::keyboard::NEW_LINE];
             for enter in enters {
-                keyboard(&mut c, &t, &f, l, 1000.0, Layer::Letters, &[], l.pick(enter));
+                for layer in [Layer::Letters, Layer::Symbols] {
+                    keyboard(&mut c, &t, &f, l, 1000.0, layer, &[], l.pick(enter));
+                }
             }
             keypad(&mut c, &t, &f, l, 1000.0, &[]);
             let slides: Vec<&str> = file["confirm"].as_table().unwrap().values().map(|text| text.as_str().unwrap()).collect();

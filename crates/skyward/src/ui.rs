@@ -3,6 +3,7 @@ use crate::decrypt::{self, Decryptor};
 use crate::filework;
 use crate::haptics::Haptics;
 use crate::relabel;
+use crate::inspect;
 use crate::input::{monotonic_ms, Event, Inputs};
 use crate::merge;
 use crate::partwork;
@@ -38,7 +39,7 @@ use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FolderRefused, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
+    FileRow, FileSums, FileTask, FolderRefused, FsAction, FsRow, HapticScene, Have, Held, ItemEnd, ItemState, JobEnd, Keep, Keys, LeftOut, LeftOutWhy, Log, LogSources,
     Missing, MountFailure, NotUnlocked, Part, PartKind, PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target,
     Touch, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
@@ -195,26 +196,50 @@ fn power(target: Target) -> Result<()> {
 /// File transfer: the service offering internal storage to a computer over
 /// USB, whether it offers the storage now, and the zone it tells the times
 /// of files in.
-struct Transfer {
+pub struct Transfer {
     service: skyward_mtp::Service,
     offered: bool,
+    model: String,
     zone: TimeZone,
+    /// Whether the port was asked for it before the pages came up.
+    from_start: bool,
 }
 
 impl Transfer {
+    /// Serve file transfer before the pages are up and the phone's
+    /// partitions tell what it is called and which zone it keeps, both of
+    /// which it takes on as the pages come up.
+    pub fn at_start(cfg: &DeviceConfig) -> Result<Transfer> {
+        Ok(Transfer { from_start: true, ..Transfer::start(cfg, &cfg.device.model, &TimeZone::UTC)? })
+    }
+
     /// Serve file transfer; the port offers it from when it next rests.
-    fn start(cfg: &DeviceConfig, info: &skyward_info::DeviceInfo, zone: &TimeZone) -> Result<Transfer> {
+    fn start(cfg: &DeviceConfig, model: &str, zone: &TimeZone) -> Result<Transfer> {
         let device = skyward_mtp::Device {
             manufacturer: cfg.device.brand.clone(),
-            model: info.model.clone(),
+            model: model.into(),
             version: format!("Skyward {}", skyward_info::VERSION),
             serial: skyward_sys::prop("ro.serialno").unwrap_or_default(),
-            name: info.model.clone(),
+            name: model.into(),
             battery: Box::new(|| skyward_info::battery_now().ok().flatten().map(|b| b.level)),
         };
         let service = skyward_mtp::Service::start(device, zone.clone())?;
         skyward_sys::usb::set_mtp(true);
-        Ok(Transfer { service, offered: false, zone: zone.clone() })
+        Ok(Transfer { service, offered: false, model: model.into(), zone: zone.clone(), from_start: false })
+    }
+
+    /// Tell the computer what the phone is called and the times of files in
+    /// `zone`, where either changed.
+    fn follow(&mut self, model: &str, zone: &TimeZone) -> Result<()> {
+        if self.model != model {
+            self.service.set_model(model.into())?;
+            self.model = model.into();
+        }
+        if &self.zone != zone {
+            self.service.set_zone(zone.clone())?;
+            self.zone = zone.clone();
+        }
+        Ok(())
     }
 
     /// Offer internal storage, named for the computer in `lang`, or take it
@@ -1051,36 +1076,40 @@ fn show_closed(app: &mut App, closed: &[Closed], now: u64) -> Result<()> {
     Ok(())
 }
 
-/// What the file manager lists for a folder: its entries, folders and
-/// links to folders first, then by name ignoring case, each folder with how
-/// many entries it holds. An entry gone by the time it is looked at, as
-/// processes in /proc go, is left out.
+/// What the file manager lists for a folder: its entries, each folder with
+/// how many entries it holds. An entry gone by the time it is looked at, as
+/// processes in /proc go, is left out; one that cannot be looked at is
+/// listed as that, and a link that cannot be followed as leading to no
+/// folder.
 fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut rows = Vec::new();
     for entry in fs::read_dir(path).with_context(|| format!("read {}", path.display()))? {
-        let full = entry.with_context(|| format!("read {}", path.display()))?.path();
+        let entry = entry.with_context(|| format!("read {}", path.display()))?;
+        let (full, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
         let meta = match fs::symlink_metadata(&full) {
             Ok(meta) => meta,
             Err(e) if gone(&e) => continue,
-            Err(e) => return Err(e).with_context(|| format!("stat {}", full.display())),
+            Err(_) => {
+                rows.push(FileRow { name, kind: FileKind::Unreadable, size: 0, modified: 0, mode: 0, uid: 0, gid: 0 });
+                continue;
+            }
         };
         let kind = if meta.file_type().is_symlink() {
-            let target = fs::read_link(&full).with_context(|| format!("read the link {}", full.display()))?;
-            // A link to nothing leads to no folder.
-            let folder = match fs::metadata(&full) {
-                Ok(to) => to.is_dir(),
-                Err(e) if gone(&e) => false,
-                Err(e) => return Err(e).with_context(|| format!("follow {}", full.display())),
-            };
-            FileKind::Link { target: target.to_string_lossy().into_owned(), folder }
+            match fs::read_link(&full) {
+                Ok(target) => {
+                    let folder = fs::metadata(&full).is_ok_and(|to| to.is_dir());
+                    FileKind::Link { target: target.to_string_lossy().into_owned(), folder }
+                }
+                Err(e) if gone(&e) => continue,
+                Err(_) => FileKind::Unreadable,
+            }
         } else if meta.is_dir() {
             // A folder that may not be read shows that in place of a count.
             let items = match fs::read_dir(&full) {
                 Ok(inside) => Some(inside.count()),
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
                 Err(e) if gone(&e) => continue,
-                Err(e) => return Err(e).with_context(|| format!("read {}", full.display())),
+                Err(_) => None,
             };
             FileKind::Folder { items }
         } else if meta.is_file() {
@@ -1088,10 +1117,8 @@ fn read_folder(path: &Path) -> Result<Vec<FileRow>> {
         } else {
             FileKind::Special
         };
-        let name = full.file_name().with_context(|| format!("{} has no name", full.display()))?.to_string_lossy().into_owned();
         rows.push(FileRow { name, kind, size: meta.len(), modified: meta.mtime(), mode: meta.mode(), uid: meta.uid(), gid: meta.gid() });
     }
-    rows.sort_by_key(|r| (!matches!(r.kind, FileKind::Folder { .. } | FileKind::Link { folder: true, .. }), r.name.to_lowercase()));
     Ok(rows)
 }
 
@@ -1253,10 +1280,11 @@ fn job_end(end: filework::End) -> JobEnd {
 /// first of them; asking for nothing, they start at `start`. `programs`
 /// are the phone's own that the recovery keeps running: the
 /// configuration's, and those the phone's partitions name for its keys.
-/// `kept` is what the settings file held as the recovery started.
+/// `kept` is what the settings file held as the recovery started, and
+/// `transfer` file transfer where the port offers it already.
 #[allow(clippy::too_many_arguments)]
-pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, kept: Kept, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
-    let mut pages = Pages::open(cfg, programs, font, mono, kept, request, start, dump)?;
+pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, kept: Kept, transfer: Option<Transfer>, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
+    let mut pages = Pages::open(cfg, programs, font, mono, kept, transfer, request, start, dump)?;
     pages.begin()?;
     // The phone sleeps while its screen is off and nothing needs it awake.
     let sleeper = Sleeper::start()?;
@@ -1288,6 +1316,7 @@ struct Pages<'a> {
     /// The frame last drawn.
     screen: Canvas,
     inputs: Inputs,
+    touch_resume: Option<Instant>,
     started: Instant,
     /// Whether the wait for a touch panel to come up is over.
     touch_known: bool,
@@ -1345,6 +1374,8 @@ struct Pages<'a> {
     eraser: Option<Eraser>,
     /// Measuring the data partition for the wipe pages, while they show.
     measurer: Option<Measurer>,
+    /// Looking up what the file page tells of its entry, while it shows.
+    inspector: Option<inspect::Inspector>,
     /// Erasing the system asked for leaves on its own once it is done, as
     /// does erasing an update asked for, sideloaded with a restart after it;
     /// what the user chose waits for them.
@@ -1402,7 +1433,7 @@ impl<'a> Pages<'a> {
     /// `kept` from the starts before leave them, with none of the work the
     /// request asks for started yet.
     #[allow(clippy::too_many_arguments)]
-    fn open(cfg: &'a DeviceConfig, programs: &'a [Service], font: &Path, mono: &Path, kept: Kept, request: bcb::Request, start: Screen, dump: Option<&'a Path>) -> Result<Pages<'a>> {
+    fn open(cfg: &'a DeviceConfig, programs: &'a [Service], font: &Path, mono: &Path, kept: Kept, started_with: Option<Transfer>, request: bcb::Request, start: Screen, dump: Option<&'a Path>) -> Result<Pages<'a>> {
         if cfg.display.density == 0 {
             return Err(anyhow!("{}: [display] density is required to lay out the UI", cfg.device.codename));
         }
@@ -1478,6 +1509,9 @@ impl<'a> Pages<'a> {
             | Work::SystemStopped => start,
         };
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
+        if cfg.haptics.as_ref().is_some_and(|haptics| haptics.cirrus.is_some()) {
+            app.enable_detailed_haptics();
+        }
         app.set_screen_corners(cfg.display.corner_radius as f32);
         // The settings kept from the starts before, read before the port came
         // up, are back before the first frame, and before file transfer
@@ -1535,9 +1569,13 @@ impl<'a> Pages<'a> {
         let read_at = Instant::now();
         let fastboot = first == Screen::Fastboot;
         let port_at = Instant::now();
-        let mut transfer: Option<Transfer> = None;
+        let mut transfer = None;
         if app.state.file_transfer {
-            match Transfer::start(cfg, &info, app.state.zone()) {
+            let runs = match started_with {
+                Some(mut t) => t.follow(&info.model, app.state.zone()).map(|()| t),
+                None => Transfer::start(cfg, &info.model, app.state.zone()),
+            };
+            match runs {
                 Ok(t) => transfer = Some(t),
                 Err(e) => {
                     skyward_sys::kmsg(&format!("file transfer did not start: {e:#}"))?;
@@ -1606,6 +1644,7 @@ impl<'a> Pages<'a> {
             surface,
             screen,
             inputs,
+            touch_resume: None,
             started,
             touch_known: false,
             control,
@@ -1634,6 +1673,7 @@ impl<'a> Pages<'a> {
             rescue_leaves: None,
             eraser: None,
             measurer: None,
+            inspector: None,
             erase_leaves: false,
             rescue_erasing: false,
             decryptor: None,
@@ -1761,10 +1801,12 @@ impl<'a> Pages<'a> {
         if let (Some(worker), false, false) = (self.systems_worker.as_mut(), self.switch_asked, self.fastboot) {
             worker.send(systems::Task::Resume);
         }
-        // The port came up without file transfer, which it offers at rest.
-        if self.transfer.is_some()
+        // The port comes up with file transfer where the service started it,
+        // and otherwise takes it on now.
+        if let Some(transfer) = &self.transfer
             && !self.fastboot
             && !self.sideloading
+            && !transfer.from_start
             && let Err(e) = skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)
         {
             skyward_sys::kmsg(&format!("the port did not take file transfer: {e:#}"))?;
@@ -1855,6 +1897,7 @@ impl<'a> Pages<'a> {
         self.installer_told(now)?;
         self.eraser_told(now)?;
         self.measurer_told();
+        self.inspector_told(now);
         self.files_told(now)?;
         self.relabel_told(now);
         self.parts_told(now)?;
@@ -1866,7 +1909,7 @@ impl<'a> Pages<'a> {
         self.updates_told(now)?;
         self.skyward_told(now)?;
         self.decrypt_told(now)?;
-        self.shell_told()?;
+        self.shell_told(now)?;
         self.take_in(drive_told, now)?;
         self.offer_storage(now)
     }
@@ -1893,18 +1936,12 @@ impl<'a> Pages<'a> {
         Ok(())
     }
 
-    /// One click of the motor, as strong as the settings say.
-    fn click(&mut self) -> Result<()> {
-        if let Some(h) = &mut self.haptics {
-            h.click(self.app.state.vibration)?;
-        }
-        Ok(())
-    }
-
-    /// The motor's ticks of the screen going off.
-    fn ticks(&mut self) -> Result<()> {
-        if let Some(h) = &mut self.haptics {
-            h.ticks()?;
+    fn motor_effect(&mut self, scene: HapticScene) -> Result<()> {
+        if let Some(h) = &mut self.haptics
+            && let Err(e) = h.play(scene, self.app.state.vibration)
+        {
+            self.haptics = None;
+            skyward_sys::kmsg(&format!("the vibration motor stopped: {e:#}"))?;
         }
         Ok(())
     }
@@ -1966,8 +2003,18 @@ impl<'a> Pages<'a> {
                 }
                 shown = true;
             }
+            if self.blanked {
+                self.touch_resume = self.cfg.touch.resume_delay_ms.map(|ms| Instant::now() + Duration::from_millis(ms.into()));
+            }
             self.blanked = false;
+            if self.touch_resume.is_some_and(|at| Instant::now() >= at) {
+                self.touch_resume = None;
+                if self.inputs.has_panel() && let Err(e) = self.inputs.configure_touch() {
+                    let _ = skyward_sys::kmsg(&format!("restore touchscreen after wake: {e:#}"));
+                }
+            }
         } else if !self.blanked {
+            self.touch_resume = None;
             // Black out the panel's frame memory before the backlight goes
             // to 0 and the display off, so an OLED that floors the backlight
             // above zero rather than cutting it shows nothing as it goes off.
@@ -2018,7 +2065,8 @@ impl<'a> Pages<'a> {
         let until_due = self.app.deadline(now).map(|d| d.saturating_sub(now) as i32);
         // A resting panel turns off once its rest is over.
         let rest_left = self.rested_at.map(|at| REST.saturating_sub(at.elapsed()).as_millis() as i32);
-        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).min().map_or(1000, |t| t.clamp(floor, 1000)) };
+        let touch_left = self.touch_resume.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as i32);
+        let timeout = if ahead { 0 } else { until_due.into_iter().chain(rest_left).chain(touch_left).min().map_or(1000, |t| t.clamp(floor, 1000)) };
         sleeper.allow(self.may_sleep()?);
         let mut fds = vec![self.inputs.fd(), uevents.fd(), sleeper.fd()];
         if let Some(i) = &self.installer {
@@ -2032,6 +2080,9 @@ impl<'a> Pages<'a> {
         }
         if let Some(m) = &self.measurer {
             fds.push(m.fd());
+        }
+        if let Some(i) = &self.inspector {
+            fds.push(i.fd());
         }
         if let Some(sh) = &self.shell {
             fds.extend(sh.fds());
@@ -2317,6 +2368,38 @@ impl Pages<'_> {
             list(&mut self.app, folder)?;
         }
         Ok(())
+    }
+
+    /// Stop looking up what the file page tells, so that nothing of this
+    /// program holds the entry.
+    fn stop_inspecting(&mut self, now: u64) {
+        if let Some(inspector) = self.inspector.take() {
+            // Checksums cut short are to be asked for again.
+            if inspector.sums && !inspector.ended() {
+                self.app.file_summed(&inspector.path, Ok(FileSums::Unasked), now);
+            }
+            inspector.stop();
+        }
+    }
+
+    /// What was looked up for the file page since the last turn. It stops
+    /// once the page is left.
+    fn inspector_told(&mut self, now: u64) {
+        let Some(inspector) = &self.inspector else { return };
+        for found in inspector.events() {
+            let path = &inspector.path;
+            match found {
+                inspect::Found::Size(size) => self.app.folder_measured(path, size),
+                inspect::Found::Read(share) => self.app.file_summed(path, Ok(FileSums::Working(share)), now),
+                inspect::Found::Sums(sums) => {
+                    let sums = sums.map(|sums| FileSums::Known { md5: sums.md5, sha256: sums.sha256 });
+                    self.app.file_summed(path, sums, now);
+                }
+            }
+        }
+        if inspector.ended() || self.app.state.file.is_none() {
+            self.stop_inspecting(now);
+        }
     }
 
     /// What giving the data partition's files their labels told.
@@ -2725,13 +2808,12 @@ impl Pages<'_> {
         Ok(())
     }
 
-    /// What the terminal's shell wrote, and its end.
-    fn shell_told(&mut self) -> Result<()> {
+    /// What the terminal's shell wrote, with what that asks of the
+    /// terminal, and its end.
+    fn shell_told(&mut self, now: u64) -> Result<()> {
         let Some(sh) = &mut self.shell else { return Ok(()) };
         let wrote = sh.read()?;
-        if !wrote.is_empty() {
-            self.app.term_output(&wrote);
-        }
+        let asked = if wrote.is_empty() { Vec::new() } else { self.app.term_output(&wrote) };
         if let Some(status) = sh.ended()? {
             // What it wrote last shows before its end does.
             let last = sh.read()?;
@@ -2740,8 +2822,10 @@ impl Pages<'_> {
             }
             self.app.term_ended(pty::how(status));
             self.shell = None;
+            // Nothing is left to hear an answer.
+            return Ok(());
         }
-        Ok(())
+        self.carry_out(asked, now)
     }
 
     /// Internal storage goes to the computer while it is open, and no
@@ -2752,13 +2836,7 @@ impl Pages<'_> {
             Some(t) if !t.service.running() => Err(anyhow!("the file transfer service ended")),
             Some(t) => {
                 let offer = self.app.state.data.storage_open() && self.eraser.is_none() && self.installer.is_none();
-                t.offer(offer, self.app.state.lang).and_then(|()| {
-                    if &t.zone != self.app.state.zone() {
-                        t.zone = self.app.state.zone().clone();
-                        t.service.set_zone(t.zone.clone())?;
-                    }
-                    Ok(())
-                })
+                t.follow(&self.info.model, self.app.state.zone()).and_then(|()| t.offer(offer, self.app.state.lang))
             }
             None => Ok(()),
         };
@@ -2853,6 +2931,15 @@ impl Pages<'_> {
             Effect::MeasureWipe => self.measure_wipe()?,
             Effect::Install => self.installer.as_ref().context("no installer holds an update")?.install(),
             Effect::StartShell(folder) => self.start_shell(&folder, now)?,
+            // One that will not end is left to go on, and the page says so.
+            Effect::RestartShell(folder) => {
+                if let Some(sh) = self.shell.take()
+                    && let Err(e) = sh.end()
+                {
+                    self.app.report(&format!("{e:#}"), now);
+                }
+                self.start_shell(&folder, now)?;
+            }
             // A shell that will not take keys is the page's to report; the
             // recovery carries on.
             Effect::TermInput(bytes) => {
@@ -2861,9 +2948,16 @@ impl Pages<'_> {
                     self.app.report(&format!("{e:#}"), now);
                 }
             }
+            Effect::TermSize { rows, cols } => {
+                let sh = self.shell.as_ref().context("a size went to a shell that has ended")?;
+                if let Err(e) = sh.resize(rows, cols) {
+                    self.app.report(&format!("{e:#}"), now);
+                }
+            }
             Effect::ShellTo(folder) => self.shell_to(&folder, now)?,
-            Effect::Haptic => self.click()?,
-            Effect::Ticks => self.ticks()?,
+            Effect::Haptic => self.motor_effect(HapticScene::Click)?,
+            Effect::Ticks => self.motor_effect(HapticScene::ScreenOff)?,
+            Effect::HapticScene(scene) => self.motor_effect(scene)?,
             // The panel shows the last frame drawn, which is what is
             // saved; one that cannot be is the page's to report.
             Effect::Screenshot { storage } => {
@@ -2885,6 +2979,7 @@ impl Pages<'_> {
             }
             Effect::InstallPath(path) => {
                 if self.may_install(now)? {
+                    self.stop_inspecting(now);
                     self.installer = Some(Installer::open(PathBuf::from(path), detach(self.programs.to_vec()), install_options(&self.app))?);
                 }
             }
@@ -2929,6 +3024,26 @@ impl Pages<'_> {
             }
             Effect::ReadDir(folder) => list(&mut self.app, folder)?,
             Effect::ReadPlace(place, folder) => list_place(&mut self.app, place, folder)?,
+            // What cannot be looked up is left off the page, and the kernel
+            // log says why.
+            Effect::Inspect { path, folder } => {
+                match inspect::known(Path::new(&path)) {
+                    Ok((owner, group, label)) => self.app.file_inspected(&path, owner, group, label),
+                    Err(e) => skyward_sys::kmsg(&format!("what the file page tells was not all looked up: {e:#}"))?,
+                }
+                self.stop_inspecting(now);
+                if folder {
+                    let task = inspect::Task::Size(PathBuf::from(&path));
+                    self.inspector = Some(inspect::Inspector::start(path, task)?);
+                }
+            }
+            Effect::SumFile(path) => {
+                if let Some(before) = self.inspector.take() {
+                    before.stop();
+                }
+                let task = inspect::Task::Sums(PathBuf::from(&path));
+                self.inspector = Some(inspect::Inspector::start(path, task)?);
+            }
             Effect::Paste { op, paths, into, clash } => self.paste(op, paths, into, clash, now)?,
             Effect::Delete(paths) => {
                 ensure!(self.worker.is_none(), "work on files is under way already");
@@ -3034,6 +3149,7 @@ impl Pages<'_> {
             // and time.
             Effect::SaveText { path, bytes } => match skyward_files::replace(Path::new(&path), &bytes) {
                 Ok(()) => {
+                    self.stop_inspecting(now);
                     self.app.text_saved(Ok(()), now);
                     let folder = self.app.state.files.path.clone();
                     list(&mut self.app, folder)?;
@@ -3460,7 +3576,7 @@ impl Pages<'_> {
     fn file_transfer(&mut self, on: bool, now: u64) -> Result<()> {
         let rests = !self.fastboot && !self.sideloading;
         match (on, self.transfer.take()) {
-            (true, None) => match Transfer::start(self.cfg, &self.info, self.app.state.zone()) {
+            (true, None) => match Transfer::start(self.cfg, &self.info.model, self.app.state.zone()) {
                 Ok(t) => {
                     self.transfer = Some(t);
                     if rests

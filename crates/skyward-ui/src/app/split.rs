@@ -23,6 +23,7 @@ pub(super) fn sidebar_section(screen: Screen, of_restore: bool) -> Option<Screen
         | Screen::FileInfo
         | Screen::Permissions
         | Screen::Editor
+        | Screen::TextDetails
         | Screen::Unsaved
         | Screen::Rename
         | Screen::NewFolder
@@ -547,6 +548,7 @@ impl App {
             return fx;
         }
         if let Some(Action::Open(target)) = tap_action {
+            fx.extend(self.touch_feedback(HapticScene::Click, false));
             fx.extend(self.open_from_sidebar(target, now));
         }
         fx
@@ -635,7 +637,7 @@ mod tests {
         assert!(app.state.folder_menu, "the pane's second round button opens the list");
         let pane = TW as f32 - sw;
         let choices: Vec<Hit> = app.frame(&f, &i).menu.as_ref().expect("the list is open").hits.clone();
-        assert_eq!(choices.iter().map(|h| h.action).collect::<Vec<_>>(), [Action::TickEntries, Action::NewFolder, Action::NewFile]);
+        assert_eq!(choices.iter().map(|h| h.action).collect::<Vec<_>>(), folder_choices(&[Action::TickEntries, Action::NewFolder, Action::NewFile]));
         assert!(choices.iter().all(|h| h.rect.x > 0.0 && h.rect.x + h.rect.w < pane), "within the pane: {choices:?}");
         let sidebar = (sw / 2.0, TH as f32 - 4.0);
         app.touch(Touch::Down(0, sidebar.0, sidebar.1), &f, 100);

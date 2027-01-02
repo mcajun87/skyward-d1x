@@ -177,8 +177,14 @@ pub struct State {
     /// of the drive.
     pub usb_drive: Option<UsbDrive>,
     pub drive: Folder,
-    /// The entry the file page describes.
+    /// The order folders list their entries in.
+    pub order: Order,
+    /// The file manager lists hidden entries, whose names start with a
+    /// dot, among the others.
+    pub show_hidden: bool,
+    /// The entry the file page describes, and what was looked up of it.
     pub file: Option<FileRow>,
+    pub file_more: FileMore,
     pub fastboot: Fastboot,
     pub erase: Erase,
     pub asked: Asked,
@@ -197,9 +203,17 @@ pub struct State {
     pub new_name: Line,
     /// The text file the editor page shows, as typed so far.
     pub editor: Option<Editor>,
+    /// The list of choices open on the page of its details.
+    pub text_choice: Option<TextChoice>,
+    /// The editor's type size, in dp, and whether its lines wrap at the
+    /// card's width.
+    pub edit_text: u8,
+    pub edit_wrap: bool,
     /// The text last cut or copied in the editor, kept to put in again
     /// there or in another file.
     pub text_clip: Option<String>,
+    /// The terminal's type size, in dp.
+    pub term_text: u8,
     /// Deleting the entry the file page shows, or the backup the restore
     /// page shows, was asked for; a swipe confirms it.
     pub asking_delete: bool,
@@ -336,7 +350,10 @@ impl Default for State {
             storage: Folder::new(""),
             usb_drive: None,
             drive: Folder::new(""),
+            order: Order::default(),
+            show_hidden: true,
             file: None,
+            file_more: FileMore::default(),
             fastboot: Fastboot { running: false, link: UsbLink::Unplugged },
             erase: Erase::default(),
             asked: Asked::default(),
@@ -345,7 +362,11 @@ impl Default for State {
             clip: None,
             new_name: Line::default(),
             editor: None,
+            text_choice: None,
+            edit_text: editor::TEXT_START_DP,
+            edit_wrap: true,
             text_clip: None,
+            term_text: term::TEXT_START_DP,
             asking_delete: false,
             clash: None,
             job: None,
@@ -522,20 +543,37 @@ impl State {
 
     /// What the list open under the file manager's round button offers in
     /// the folder shown, from the top: having its entries ticked, where it
-    /// lists any and none is picked already, and making a folder or a file
-    /// in it.
+    /// lists any and none is picked already, making a folder or a file in
+    /// it, the orders its entries can go in, and whether hidden ones show.
     pub fn folder_menu_items(&self) -> Vec<Action> {
         let listed = self.files.entries.as_ref().is_ok_and(|entries| !entries.is_empty());
         let tick = (listed && self.clip.is_none()).then_some(Action::TickEntries);
-        tick.into_iter().chain([Action::NewFolder, Action::NewFile]).collect()
+        let orders = if listed { &Self::ORDERS[..] } else { &[] };
+        tick.into_iter().chain([Action::NewFolder, Action::NewFile]).chain(orders.iter().copied()).chain([Action::ToggleHidden]).collect()
     }
 
+    /// The orders the list open under a folder's round button offers, the
+    /// only choices it has where a file to install is chosen.
+    pub const ORDERS: [Action; 4] =
+        [Action::Sort(SortBy::Name), Action::Sort(SortBy::Modified), Action::Sort(SortBy::Size), Action::Sort(SortBy::Kind)];
+
     /// What the list open under the editor's round button offers, from
-    /// the top: finding and replacing, going to a line, selecting all the
-    /// text, and putting in what was cut or copied, once something was.
+    /// the top: going to a line, selecting all the text, and putting in what
+    /// was cut or copied, once something was; then wrapping its lines, its
+    /// type larger and smaller, and the page of its details.
     pub fn editor_menu_items(&self) -> Vec<EditAct> {
         let paste = self.text_clip.is_some().then_some(EditAct::Paste);
-        [EditAct::Find, EditAct::Goto, EditAct::SelectAll].into_iter().chain(paste).collect()
+        let look = [EditAct::Wrap, EditAct::Larger, EditAct::Smaller, EditAct::Details];
+        [EditAct::Goto, EditAct::SelectAll].into_iter().chain(paste).chain(look).collect()
+    }
+
+    /// What the list open under the terminal's round button offers, from
+    /// the top: putting in what was copied, once something was, selecting
+    /// all the screen holds, setting its type larger or smaller, letting go
+    /// of what was written, and starting the shell again.
+    pub fn terminal_menu_items(&self) -> Vec<TermAct> {
+        let paste = self.text_clip.is_some().then_some(TermAct::Paste);
+        paste.into_iter().chain([TermAct::SelectAll, TermAct::Larger, TermAct::Smaller, TermAct::Clear, TermAct::Restart]).collect()
     }
 
     /// Whether the phone has the page `screen`: the WLAN page where the

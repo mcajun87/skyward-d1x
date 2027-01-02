@@ -118,8 +118,8 @@ impl App {
             self.entering();
         }
         match spot.stop {
-            Stop::Back => self.act(Action::Back, now),
-            Stop::Button(action) => self.act(action, now),
+            Stop::Back => self.activate(Action::Back, now),
+            Stop::Button(action) => self.activate(action, now),
             Stop::Hit(Action::Slider(which)) => {
                 self.adjusting.toggle();
                 if self.adjusting {
@@ -131,14 +131,14 @@ impl App {
                 }
                 Vec::new()
             }
-            Stop::Hit(action) => self.act(action, now),
+            Stop::Hit(action) => self.activate(action, now),
             Stop::Dot(i) if self.state.pattern.last() == Some(&i) => self.drawn(now),
             Stop::Dot(i) => {
                 if self.state.pattern.is_empty() {
                     self.say(l.pick(texts::toast::PATTERN_KEYS), now);
                 }
                 self.join(&self.theme(), i);
-                Vec::new()
+                self.touch_feedback(HapticScene::Key, false).into_iter().collect()
             }
         }
     }
@@ -170,9 +170,7 @@ impl App {
             if let Some(Spot { stop: Stop::Hit(Action::Slider(which)), rect, .. }) = self.lit_on(Pane::Detail) {
                 let level = self.level(which) + if down { -SLIDER_STEP } else { SLIDER_STEP };
                 self.set_level(&self.theme(), which, rect, level);
-                if which == Slider::Vibration && self.state.vibrate {
-                    return vec![Effect::Haptic];
-                }
+                return self.touch_feedback(HapticScene::Slider, which == Slider::Vibration).into_iter().collect();
             }
             return Vec::new();
         }
@@ -745,7 +743,7 @@ mod tests {
         assert!(app.tick(1000 + CHORD_MS).is_empty());
         assert_eq!(app.deadline(1000 + CHORD_MS), Some(1000 + LONG_PRESS_MS), "the press is timed from when it went down");
         assert!(app.tick(1000 + LONG_PRESS_MS - 1).is_empty());
-        assert_eq!(app.tick(1000 + LONG_PRESS_MS), vec![Effect::Haptic], "held long enough, the folder's page opens");
+        assert_eq!(app.tick(1000 + LONG_PRESS_MS), vec![Effect::Inspect { path: "/vendor".into(), folder: true }, Effect::Haptic], "held long enough, the folder's page opens");
         assert_eq!(app.screen(), Screen::FileInfo);
         assert_eq!(app.state.file.as_ref().map(|e| e.name.as_str()), Some("vendor"));
         assert!(app.key_up(Key::Power, 1000 + LONG_PRESS_MS + 100).is_empty(), "and the key comes up to nothing");
@@ -810,11 +808,12 @@ mod tests {
         press(&mut app, Key::Power, 0);
         let choice = |action: Action| Some(Stop::Hit(action));
         assert_eq!(lit(&mut app, &f, &i), choice(Action::TickEntries));
-        for stop in [choice(Action::NewFolder), choice(Action::NewFile), Some(Stop::Back), choice(Action::TickEntries)] {
+        let rest: Vec<Option<Stop>> = folder_choices(&[Action::NewFolder, Action::NewFile]).into_iter().map(choice).collect();
+        for stop in rest.iter().copied().chain([Some(Stop::Back), choice(Action::TickEntries)]) {
             press(&mut app, Key::VolumeDown, 0);
             assert_eq!(lit(&mut app, &f, &i), stop, "down the list, to the `<`, and round");
         }
-        for stop in [Some(Stop::Back), choice(Action::NewFile), choice(Action::NewFolder)] {
+        for stop in [Some(Stop::Back)].into_iter().chain(rest.into_iter().rev()) {
             press(&mut app, Key::VolumeUp, 0);
             assert_eq!(lit(&mut app, &f, &i), stop, "and back up the same way");
         }

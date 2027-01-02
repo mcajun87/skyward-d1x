@@ -186,6 +186,15 @@ impl App {
                 self.close_menu();
                 self.set_ticking(true);
             }
+            Action::Sort(by) => self.sort_by(by),
+            Action::ToggleHidden => return self.toggle_hidden(),
+            Action::SumEntry => {
+                if self.state.file_more.sums == FileSums::Unasked {
+                    self.state.file_more.sums = FileSums::Working(0.0);
+                    self.refresh();
+                    return vec![Effect::SumFile(self.entry_path())];
+                }
+            }
             Action::NewFolder | Action::NewFile => {
                 self.close_menu();
                 self.state.new_name.clear();
@@ -260,11 +269,22 @@ impl App {
                 return self.install_opened(self.entry_path(), size, now);
             }
             Action::SaveText | Action::LeaveEditor { save: true } => {
-                self.leaving_saved = action != Action::SaveText;
                 let ed = self.state.editor.as_ref().expect("the editor page shows a file");
-                return vec![Effect::SaveText { path: ed.path.clone(), bytes: ed.bytes() }];
+                match ed.bytes() {
+                    Ok(bytes) => {
+                        let path = ed.path.clone();
+                        self.leaving_saved = action != Action::SaveText;
+                        return vec![Effect::SaveText { path, bytes }];
+                    }
+                    Err((_, ch)) => {
+                        let said = texts::editor::not_in_encoding(self.state.lang, ed.format().encoding.name(), ch);
+                        self.say(&said, now);
+                    }
+                }
             }
             Action::LeaveEditor { save: false } => self.leave_editor(),
+            Action::ChooseText(of) => self.choose_text(of),
+            Action::PickText(n) => self.pick_text(n, now),
             Action::OpenPermissions => self.open(Screen::Permissions),
             Action::ModeBit(bit) => {
                 let mode = self.state.file.as_ref().expect("the permissions page shows an entry").mode;
@@ -397,15 +417,7 @@ impl App {
             Action::Type(cap) if self.screen() == Screen::Editor => self.edit_typed(cap),
             Action::Type(cap) => return self.type_key(cap, now),
             Action::Edit(part) => self.edit_part(part, now),
-            Action::TermKey(key) => {
-                let Some(term) = self.term.as_mut() else { return Vec::new() };
-                let bytes = term.key(key);
-                let running = term.running;
-                self.refresh();
-                if running && !bytes.is_empty() {
-                    return vec![Effect::TermInput(bytes)];
-                }
-            }
+            Action::Term(part) => return self.term_part(part),
             Action::ClearSearch => {
                 self.state.search.clear();
                 self.edits += 1;
@@ -419,17 +431,14 @@ impl App {
                         self.state.files.leave(scroll);
                         return vec![Effect::ReadDir(self.state.files.inside(&entry.name))];
                     }
-                    FileKind::File if matches!(files::file_type(&entry.name), FileType::Text | FileType::Code) => {
+                    FileKind::File | FileKind::Link { .. } if matches!(files::file_type(&entry.name), FileType::Text | FileType::Code) => {
                         return vec![Effect::OpenText(self.state.files.inside(&entry.name))];
                     }
                     _ if installs(&entry) => {
                         let path = self.state.files.inside(&entry.name);
                         return self.install_opened(path, entry.size, now);
                     }
-                    FileKind::File | FileKind::Link { folder: false, .. } | FileKind::Special => {
-                        self.state.file = Some(entry);
-                        self.open(Screen::FileInfo);
-                    }
+                    FileKind::File | FileKind::Link { folder: false, .. } | FileKind::Special | FileKind::Unreadable => return self.show_entry(entry),
                 }
             }
             // A shell already running goes to the folder; otherwise one starts
@@ -440,7 +449,7 @@ impl App {
                 self.open(Screen::Terminal);
                 self.state.layer = Layer::Letters;
                 if running {
-                    return vec![Effect::ShellTo(folder)];
+                    return self.fit_term().into_iter().chain([Effect::ShellTo(folder)]).collect();
                 }
                 self.shell_folder = folder.clone();
                 return vec![Effect::StartShell(folder)];
@@ -458,7 +467,7 @@ impl App {
                         return vec![Effect::ReadPlace(place, path)];
                     }
                     FileKind::File | FileKind::Link { folder: false, .. } => return self.install_file(place, path, entry.size, now),
-                    FileKind::Special => unreachable!("a place lists no special files"),
+                    FileKind::Special | FileKind::Unreadable => unreachable!("a place lists no special files"),
                 }
             }
             Action::OpenAncestor(depth) => {
@@ -581,7 +590,10 @@ impl App {
             // on it the finger is puts its cursor, as the touch is read.
             Action::Caret => {}
             Action::CloseChoices => {
-                self.state.adding.as_mut().expect("the protections open on the page that adds a network").choosing = false;
+                self.state.text_choice = None;
+                if let Some(adding) = &mut self.state.adding {
+                    adding.choosing = false;
+                }
                 self.refresh();
             }
             // Asking takes a network, which the WLAN page joins.
@@ -1028,7 +1040,6 @@ mod tests {
         tap(&mut app, &f, &i, Action::Type(Cap::Shift));
         type_text(&mut app, &f, &i, "ab");
         assert_eq!(app.state.search, "Ab");
-        tap(&mut app, &f, &i, Action::Type(Cap::Show(Layer::Digits)));
         type_text(&mut app, &f, &i, "1");
         tap(&mut app, &f, &i, Action::Type(Cap::Show(Layer::Symbols)));
         type_text(&mut app, &f, &i, "|");

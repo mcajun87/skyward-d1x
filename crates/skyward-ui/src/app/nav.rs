@@ -134,6 +134,9 @@ impl App {
             Screen::Restore => fx.push(self.find_backups()),
             s @ (Screen::Wipe | Screen::FactoryReset) if left != Screen::FactoryReset => fx.extend(self.arrive_at(s)),
             Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => fx.push(Effect::ReadFilesystems),
+            // What was typed at the shell, or an install script did, may
+            // have changed the folder.
+            s @ (Screen::Files | Screen::Choose(_)) if matches!(left, Screen::Terminal | Screen::Installing) => fx.extend(self.arrive_at(s)),
             _ => {}
         }
         fx
@@ -180,6 +183,11 @@ impl App {
                 self.state.folder_menu = false;
             }
             Screen::Choose(place) => {
+                if climb && self.state.folder_menu {
+                    self.close_menu();
+                    return false;
+                }
+                self.state.folder_menu = false;
                 if climb && let Some(up) = self.state.folder(Screen::Choose(place)).up() {
                     fx.push(Effect::ReadPlace(place, up));
                     return false;
@@ -216,7 +224,26 @@ impl App {
                     }
                     return false;
                 }
-                self.state.editor = None;
+                self.put_text_away();
+            }
+            // A list open over the page closes first.
+            Screen::TextDetails => {
+                if self.state.text_choice.take().is_some() && climb {
+                    self.refresh();
+                    return false;
+                }
+            }
+            // Going back from the terminal first closes the list under its
+            // round button, then lets go of what is selected.
+            Screen::Terminal => {
+                if climb && self.menu_open() {
+                    self.close_menu();
+                    return false;
+                }
+                if climb && self.let_term_go() {
+                    return false;
+                }
+                self.close_menu();
             }
             // Turning the choice down leaves the entry picked, for another
             // folder.
@@ -385,7 +412,7 @@ impl App {
                     self.shell_folder = "/".into();
                     vec![Effect::StartShell(self.shell_folder.clone())]
                 } else {
-                    Vec::new()
+                    self.fit_term().into_iter().collect()
                 }
             }
             Screen::Decrypt if matches!(self.state.data, Data::Closed | Data::Failed(_)) => self.open_data(),
